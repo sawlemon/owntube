@@ -20,6 +20,7 @@ import { DeArrowProvider } from "@/components/videos/dearrow-context";
 import { IgnoredVideosProvider } from "@/components/videos/ignored-videos-context";
 import { MemoCountsProvider } from "@/components/videos/memo-counts-context";
 import { VideoMembershipProvider } from "@/components/videos/video-membership-context";
+import { keepaliveFits } from "@/lib/keepalive";
 import { restoreQueryCache, startQueryCachePersist } from "@/lib/query-persist";
 import { isTransientNetworkError } from "@/lib/query-retry";
 import { trpc } from "@/trpc/react";
@@ -95,15 +96,19 @@ export function Providers({
         // connection was lost" — most of our mutation pings (history's ~20s
         // tick, visibilitychange/pagehide flushes) fire right as the tab
         // backgrounds and iOS/macOS Safari tears down its connections. Body
-        // sizes here are tiny JSON payloads, well under the keepalive 64KB
-        // cap, so this is safe to apply to every mutation.
+        // pings are tiny JSON payloads, well under the keepalive 64KB cap. The
+        // browser refuses a keepalive request over that cap outright ("Failed
+        // to fetch"), so larger bodies (Takeout imports) go without it.
         splitLink({
           condition: (op) => op.type === "mutation",
           true: httpBatchLink({
             url: `${getBaseUrl()}/api/trpc`,
             transformer: superjson,
             fetch: (url, options) =>
-              fetch(url, { ...options, keepalive: true }),
+              fetch(url, {
+                ...options,
+                keepalive: keepaliveFits(options?.body),
+              }),
           }),
           false: httpBatchLink({
             url: `${getBaseUrl()}/api/trpc`,
