@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HomeShortsShelf } from "@/components/home/home-shorts-shelf";
 import { Button } from "@/components/ui/button";
 import { useIgnoredVideos } from "@/components/videos/ignored-videos-context";
@@ -38,6 +38,12 @@ const SHORTS_SKELETON_SLOT_KEYS = [
   "g",
   "h",
 ] as const;
+
+function newFeedViewId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 
 type HomeFeedClientProps = {
   region: string;
@@ -103,8 +109,12 @@ export function HomeFeedClient({ region, isAuthed }: HomeFeedClientProps) {
     typeof trpc.feed.home.useInfiniteQuery
   > | null>(null);
 
+  // One id per visit: opening or reloading the page starts a new view, where
+  // the server moves videos shown in earlier visits down; refetches within the
+  // visit keep its order (server/recommendation/feed-rotation).
+  const [view] = useState(newFeedViewId);
   const feed = trpc.feed.home.useInfiniteQuery(
-    { region, pageSize: PAGE_SIZE },
+    { region, pageSize: PAGE_SIZE, view },
     {
       initialCursor: 0,
       getNextPageParam: (lastPage, allPages) => {

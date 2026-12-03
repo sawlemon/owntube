@@ -14,6 +14,7 @@ import { interactions, watchHistory } from "@/server/db/schema";
 import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
 import { getPersonalizedFeedVideos } from "@/server/recommendation/engine";
+import { feedRotation } from "@/server/recommendation/feed-rotation";
 import { settlePoolBuild } from "@/server/recommendation/pool-invalidation";
 import { trendingTailRelevance } from "@/server/recommendation/scoring";
 import {
@@ -50,6 +51,12 @@ const homeInputSchema = z
     cursor: z.number().int().min(0).nullish(),
     pageSize: z.number().int().min(1).max(48).default(24),
     region: z.string().length(2).optional(),
+    /**
+     * One page visit (server/recommendation/feed-rotation): a new id reorders
+     * the stream so videos shown in earlier visits sink; every request with
+     * the same id reads that order. Without one the stream keeps its ranking.
+     */
+    view: z.string().min(1).max(64).optional(),
   })
   .optional();
 
@@ -434,12 +441,29 @@ export const feedRouter = router({
       if (ctx.userId) {
         // Materialized read-through: SSR prefetch is cache-only (never blocks on
         // the reco engine / upstream); the client and warmer compute + persist.
-        const { stream, coldStart } = await getHomeStream(ctx.db, ctx.userId, {
-          pageSize,
-          region,
-          cacheOnly: ctx.prefetchCacheOnly ?? false,
-        });
+        const { stream: ranked, coldStart } = await getHomeStream(
+          ctx.db,
+          ctx.userId,
+          {
+            pageSize,
+            region,
+            cacheOnly: ctx.prefetchCacheOnly ?? false,
+          },
+        );
+        const view = input?.view;
+        // An empty stream (cold SSR miss) must not fix an empty order.
+        const stream =
+          view && ranked.length > 0
+            ? feedRotation.order(ctx.userId, view, ranked)
+            : ranked;
         const { videos, hasMore } = sliceHomeFeedStream(stream, skip, pageSize);
+        if (view && videos.length > 0) {
+          feedRotation.markShown(
+            ctx.userId,
+            view,
+            videos.map((v) => v.videoId),
+          );
+        }
         return {
           kind: "personalized" as const,
           videos,
