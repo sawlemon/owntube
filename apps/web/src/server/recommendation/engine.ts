@@ -42,14 +42,12 @@ import {
 import { clearShortsRecommendationCacheForUser } from "@/server/recommendation/shorts-recommendation-pool";
 import {
   collectUserSignals,
-  dislikeCorpusVideoIds,
   type UserSignals,
 } from "@/server/recommendation/signals";
 import { getSubscribedChannelIds } from "@/server/recommendation/subscribed-channels";
 import {
   buildKeywordCorpus,
   buildTasteCorpusTitles,
-  readStoredDislikeTitlesOrdered,
   readStoredTitlesForVideos,
 } from "@/server/recommendation/taste-corpus";
 import {
@@ -550,9 +548,10 @@ async function ensureRecommendationPool(
           ? [keywordCorpus, tasteTitles, subscriptionTitles]
           : [keywordCorpus, tasteTitles],
     });
-    const dislikeModel = buildTfidfModel(
-      readStoredDislikeTitlesOrdered(db, dislikeCorpusVideoIds(signals), 48),
-    );
+    // A dislike removes that one video (signals.dislikedVideoIds) and nothing
+    // more: no title-similarity penalty on its topic. Topics and channels are
+    // muted only when asked for (Don't recommend channel, Algorithm keywords).
+    const dislikeModel = undefined;
 
     // Drop clear keyword SEO spam (stuffed compilations from unknown channels)
     // before scoring — a down-rank is not enough since deep pagination would
