@@ -334,6 +334,35 @@ export const videoCache = sqliteTable(
   ],
 );
 
+/**
+ * A video's YouTube tags and category, collected in the background for watched
+ * videos (server/recommendation/topic-fill). A video YouTube no longer has gets
+ * an empty row so it is not asked for again.
+ */
+export const videoTopics = sqliteTable(
+  "video_topics",
+  {
+    videoId: text("video_id").primaryKey(),
+    tagsJson: text("tags_json").notNull(),
+    category: text("category"),
+    fetchedAt: integer("fetched_at").notNull(),
+  },
+  (t) => [index("video_topics_fetched_idx").on(t.fetchedAt)],
+);
+
+/** A user's distilled interest topics (server/recommendation/topic-suggestions). */
+export const userTopicSuggestions = sqliteTable("user_topic_suggestions", {
+  userId: integer("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  /** `llm` (distilled by the configured model) or `local` (counted only). */
+  source: text("source").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  /** Watched videos with topics when this was built, to tell when it is stale. */
+  basisVideos: integer("basis_videos").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
 export const watchQueue = sqliteTable(
   "watch_queue",
   {

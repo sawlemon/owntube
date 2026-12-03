@@ -33,6 +33,50 @@ const SUGGESTED_KEYWORDS: readonly string[] = [
   "art",
 ];
 
+/** One-tap additions: each chip adds its label as a keyword. */
+function SuggestionChips({
+  items,
+  onAdd,
+  tone,
+}: {
+  items: readonly { label: string; count?: number; title?: string }[];
+  onAdd: (label: string) => void;
+  tone: "primary" | "muted";
+}) {
+  if (items.length === 0) {
+    return (
+      <p className="text-sm text-[hsl(var(--muted-foreground))]">
+        Nothing to suggest yet.
+      </p>
+    );
+  }
+  return (
+    <ul className="flex flex-wrap gap-2">
+      {items.map((item) => (
+        <li key={item.label}>
+          <button
+            type="button"
+            onClick={() => onAdd(item.label)}
+            title={item.title}
+            className={
+              tone === "primary"
+                ? "rounded-full border border-[hsl(var(--primary)_/_0.35)] bg-[hsl(var(--primary)_/_0.06)] px-3 py-1 text-sm text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--primary)_/_0.6)] hover:bg-[hsl(var(--primary)_/_0.12)] hover:text-[hsl(var(--primary))]"
+                : "rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)_/_0.5)] px-3 py-1 text-sm capitalize text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--primary)_/_0.5)] hover:bg-[hsl(var(--primary)_/_0.08)] hover:text-[hsl(var(--primary))]"
+            }
+          >
+            + {item.label}
+            {item.count !== undefined ? (
+              <span className="ml-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+                {item.count}
+              </span>
+            ) : null}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function splitKeywords(raw: string): string[] {
   return raw
     .split(/[,;\n]+/)
@@ -242,10 +286,36 @@ export function TasteOnboardingClient() {
     }
   };
 
-  const remainingSuggestions = useMemo(() => {
-    const have = new Set(keywords.map((k) => k.toLowerCase()));
-    return SUGGESTED_KEYWORDS.filter((s) => !have.has(s.toLowerCase()));
-  }, [keywords]);
+  const historySuggestionsQuery = trpc.taste.suggestedKeywords.useQuery(
+    undefined,
+    { enabled: step === "keywords" },
+  );
+  const topicSuggestionsQuery = trpc.taste.topicSuggestions.useQuery(
+    undefined,
+    { enabled: step === "keywords" },
+  );
+  const refreshTopicsMutation = trpc.taste.refreshTopicSuggestions.useMutation({
+    onSuccess: (data) => utils.taste.topicSuggestions.setData(undefined, data),
+  });
+  const topicData = topicSuggestionsQuery.data;
+
+  // Each group leaves out what is already chosen or offered by a group above.
+  const suggestionGroups = useMemo(() => {
+    const taken = new Set(keywords.map((k) => k.toLowerCase()));
+    const fresh = <T,>(items: readonly T[], label: (item: T) => string) =>
+      items.filter((item) => {
+        const key = label(item).toLowerCase();
+        if (taken.has(key)) return false;
+        taken.add(key);
+        return true;
+      });
+    return {
+      topics: fresh(topicData?.topics ?? [], (t) => t.topic),
+      categories: fresh(topicData?.categories ?? [], (c) => c.category),
+      titles: fresh(historySuggestionsQuery.data ?? [], (s) => s.keyword),
+      generic: fresh(SUGGESTED_KEYWORDS, (s) => s),
+    };
+  }, [keywords, topicData, historySuggestionsQuery.data]);
 
   const onSkipEntirely = async () => {
     setMessage(null);
@@ -528,24 +598,90 @@ export function TasteOnboardingClient() {
             </p>
           </div>
 
-          {remainingSuggestions.length > 0 ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+                Topics you watch
+                {topicData?.source === "llm" ? " · summarized by AI" : ""}
+              </p>
+              <button
+                type="button"
+                onClick={() => refreshTopicsMutation.mutate()}
+                disabled={refreshTopicsMutation.isPending}
+                className="text-xs text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))] disabled:opacity-50"
+              >
+                {refreshTopicsMutation.isPending ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
+            {topicSuggestionsQuery.isPending ? (
+              <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                Reading your watch history…
+              </p>
+            ) : (
+              <SuggestionChips
+                items={suggestionGroups.topics.map((t) => ({
+                  label: t.topic,
+                  count: t.videos,
+                  title: `About ${t.videos} watched videos`,
+                }))}
+                onAdd={addKeyword}
+                tone="primary"
+              />
+            )}
+            {topicData &&
+            topicData.coverage.lookedUp < topicData.coverage.watched ? (
+              <p className="text-xs text-[hsl(var(--muted-foreground))]">
+                From the tags of {topicData.coverage.lookedUp} of your{" "}
+                {topicData.coverage.watched} watched videos so far; the rest are
+                looked up in the background.
+              </p>
+            ) : null}
+          </div>
+
+          {suggestionGroups.categories.length > 0 ? (
             <div className="space-y-2">
               <p className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
-                Suggestions
+                Categories
               </p>
-              <ul className="flex flex-wrap gap-2">
-                {remainingSuggestions.map((s) => (
-                  <li key={s}>
-                    <button
-                      type="button"
-                      onClick={() => addKeyword(s)}
-                      className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--muted)_/_0.5)] px-3 py-1 text-sm capitalize text-[hsl(var(--foreground))] transition-colors hover:border-[hsl(var(--primary)_/_0.5)] hover:bg-[hsl(var(--primary)_/_0.08)] hover:text-[hsl(var(--primary))]"
-                    >
-                      + {s}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <SuggestionChips
+                items={suggestionGroups.categories.map((c) => ({
+                  label: c.category,
+                  count: c.videos,
+                  title: `${c.videos} watched videos`,
+                }))}
+                onAdd={addKeyword}
+                tone="primary"
+              />
+            </div>
+          ) : null}
+
+          {suggestionGroups.titles.length > 0 ? (
+            <div className="space-y-2">
+              <p className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+                From your video titles
+              </p>
+              <SuggestionChips
+                items={suggestionGroups.titles.map((s) => ({
+                  label: s.keyword,
+                  count: s.videos,
+                  title: `In ${s.videos} watched videos from ${s.channels} channels`,
+                }))}
+                onAdd={addKeyword}
+                tone="primary"
+              />
+            </div>
+          ) : null}
+
+          {suggestionGroups.generic.length > 0 ? (
+            <div className="space-y-2">
+              <p className="text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
+                More topics
+              </p>
+              <SuggestionChips
+                items={suggestionGroups.generic.map((s) => ({ label: s }))}
+                onAdd={addKeyword}
+                tone="muted"
+              />
             </div>
           ) : null}
 

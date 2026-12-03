@@ -98,6 +98,44 @@ function throwIfUnplayable(d: GatewayVideoDetail): void {
   }
 }
 
+/** YouTube's reasons for a video that is gone for good (the gateway's 502 body). */
+const GONE_REASON =
+  /video is unavailable|private video|has been removed|no longer available|account .*terminated|does not exist/i;
+
+/** Whether a gateway error says the video itself is gone, not that YouTube is down. */
+export function isGoneVideoError(error: unknown): boolean {
+  if (!(error instanceof GatewayError) || error.status !== 502) return false;
+  const reason = (error.body as { reason?: unknown } | null)?.reason;
+  return typeof reason === "string" && GONE_REASON.test(reason);
+}
+
+/**
+ * A video's YouTube tags and category. A video that will not play for us
+ * (age-restricted, members-only) still answers with what YouTube says about
+ * it; a removed or private one answers `gone`; YouTube refusing OwnTube for
+ * now throws, so the caller tries again later.
+ */
+export async function fetchVideoTopics(
+  videoId: string,
+): Promise<{ tags: string[]; category?: string; gone?: boolean }> {
+  let d: GatewayVideoDetail;
+  try {
+    d = await gateway().video(videoId);
+  } catch (error) {
+    if (isGoneVideoError(error)) return { tags: [], gone: true };
+    rethrow(error);
+  }
+  if (
+    d.unplayable?.kind === "bot-check" ||
+    d.unplayable?.kind === "unplayable"
+  ) {
+    throw new UpstreamUnavailableError(
+      `YouTube is refusing OwnTube right now. (${d.unplayable.reason})`,
+    );
+  }
+  return { tags: d.keywords ?? [], category: d.category };
+}
+
 /** A video page with signed playback URLs; throws why YouTube will not play it. */
 export async function fetchVideoDetail(
   input: { videoId: string },

@@ -10,6 +10,7 @@ import { watchQueue } from "@/server/db/schema";
 import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
 import { shelfUpstreamLimit } from "@/server/recommendation/shorts-feed";
+import { fillVideoTopics } from "@/server/recommendation/topic-fill";
 import {
   getChannelRssEntries,
   isChannelRssFresh,
@@ -80,6 +81,16 @@ const DEFAULT_WARM_VIDEO_LIMIT = 5;
 const warmVideoLimit = Number.parseInt(
   process.env.OWNTUBE_WARM_VIDEO_LIMIT || String(DEFAULT_WARM_VIDEO_LIMIT),
   10,
+);
+
+// Watched videos given tags and a category per cycle (0 turns it off): 60 per
+// 15-minute cycle covers a 1,700-video Takeout import in about 7 hours.
+const warmTopicsLimit = Math.max(
+  0,
+  Math.min(
+    500,
+    Number.parseInt(process.env.OWNTUBE_WARM_TOPICS_LIMIT || "60", 10) || 0,
+  ),
 );
 
 function sleepMs(ms: number): Promise<void> {
@@ -323,6 +334,24 @@ async function warmVideoDetails(
 }
 
 /** One warm cycle; true when every step succeeded. */
+/** Tags and categories for watched videos, for the keyword editor's topic suggestions. */
+async function warmVideoTopics(db: AppDb): Promise<boolean> {
+  try {
+    const { filled, gone, stopped } = await fillVideoTopics(
+      db,
+      warmTopicsLimit,
+    );
+    logLine(
+      `warm-cache: video topics — filled=${filled} gone=${gone}${stopped ? " (YouTube refused, resuming next cycle)" : ""}`,
+    );
+    return !stopped;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logError(`warm-cache: video topics failed — ${message}`);
+    return false;
+  }
+}
+
 export async function runWarmCycle(db: AppDb): Promise<boolean> {
   let hadFailure = false;
 
@@ -377,6 +406,8 @@ export async function runWarmCycle(db: AppDb): Promise<boolean> {
       if (!(await warmVideoDetails(db, videoIds))) hadFailure = true;
     }
   }
+
+  if (warmTopicsLimit > 0 && !(await warmVideoTopics(db))) hadFailure = true;
 
   // After candidate caches are warm, materialize each user's home feed.
   if (warmHomeEnabled && !(await warmHomeFeeds(db))) hadFailure = true;
