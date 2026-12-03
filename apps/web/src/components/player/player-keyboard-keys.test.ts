@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  chapterJumpTarget,
   clampTime,
   nextKeyboardRate,
   seekPercentFromCode,
@@ -32,5 +33,30 @@ describe("clampTime", () => {
     expect(clampTime(-1, 100)).toBe(0);
     expect(clampTime(120, 100)).toBe(100);
     expect(clampTime(120, Number.NaN)).toBe(120);
+  });
+});
+
+describe("chapterJumpTarget", () => {
+  const chapters = [
+    { startSeconds: 0 },
+    { startSeconds: 60 },
+    { startSeconds: 180 },
+  ];
+
+  it("goes to the next chapter's start, and nowhere past the last", () => {
+    expect(chapterJumpTarget(chapters, 10, 1)).toBe(60);
+    expect(chapterJumpTarget(chapters, 60, 1)).toBe(180);
+    expect(chapterJumpTarget(chapters, 200, 1)).toBeNull();
+  });
+
+  it("goes back to this chapter's start, or the previous one just after a start", () => {
+    expect(chapterJumpTarget(chapters, 100, -1)).toBe(60);
+    expect(chapterJumpTarget(chapters, 61, -1)).toBe(0);
+    expect(chapterJumpTarget(chapters, 1, -1)).toBe(0);
+  });
+
+  it("does nothing without chapters", () => {
+    expect(chapterJumpTarget([], 10, 1)).toBeNull();
+    expect(chapterJumpTarget([{ startSeconds: 0 }], 10, -1)).toBeNull();
   });
 });

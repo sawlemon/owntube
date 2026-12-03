@@ -134,6 +134,35 @@ describe("catalog", () => {
     ).rejects.toBeInstanceOf(UpstreamUnavailableError);
   });
 
+  it("carries YouTube's chapter list, in order, when it has two or more", async () => {
+    const body = (chapters: unknown[]) => ({
+      ...summary("-2FuslJJ87M"),
+      description: "",
+      keywords: [],
+      captions: [],
+      chapters,
+      related: [],
+      unplayable: null,
+    });
+    gateway(() => ({
+      body: body([
+        { title: "Hostile encounters", startSec: 63.9, thumbnails: [] },
+        { title: "Starting out", startSec: 0, thumbnails: [] },
+      ]),
+    }));
+    const detail = await fetchVideoDetail({ videoId: "-2FuslJJ87M" });
+    expect(detail.chapters).toEqual([
+      { startSeconds: 0, title: "Starting out" },
+      { startSeconds: 63.9, title: "Hostile encounters" },
+    ]);
+    gateway(() => ({
+      body: body([{ title: "Only one", startSec: 0, thumbnails: [] }]),
+    }));
+    expect(
+      (await fetchVideoDetail({ videoId: "-2FuslJJ87M" })).chapters,
+    ).toBeUndefined();
+  });
+
   it("keeps the tags of a video blocked by a copyright claim", async () => {
     const detail = (keywords: string[]) => ({
       ...summary("KJwsFI1i8Eg"),

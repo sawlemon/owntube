@@ -155,6 +155,13 @@ export const videoDetailSchema = z.object({
   storyboard: videoStoryboardSchema.optional(),
   /** Absent when YouTube has none. */
   heatmap: videoHeatmapSchema.optional(),
+  /**
+   * YouTube's own chapter list (the creator's, or YouTube's automatic ones),
+   * as its player shows them. Absent when it has fewer than two.
+   */
+  chapters: z
+    .array(z.object({ startSeconds: z.number(), title: z.string() }))
+    .optional(),
   thumbnailUrl: z.string().optional(),
   durationSeconds: z.number().int().optional(),
   viewCount: z.number().optional(),

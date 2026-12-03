@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import {
+  chapterJumpTarget,
   clampTime,
   FRAME_STEP_SECONDS,
   nextKeyboardRate,
@@ -15,6 +16,7 @@ import {
   seekPercentFromCode,
 } from "@/components/player/player-keyboard-keys";
 import type { PlayerAdapter } from "@/components/player/player-types";
+import type { VideoChapter } from "@/lib/video-chapters";
 
 /**
  * Player keyboard shortcuts + pointer/space long-press ×2. Owns the ×2 lease,
@@ -94,6 +96,8 @@ export function usePlayerKeyboardShortcuts(opts: {
   onNext?: () => void;
   /** C, as on YouTube: captions on/off. Unset when the video has none. */
   onToggleCaptions?: () => void;
+  /** Option+→ / Option+← jump between these, as on YouTube. */
+  chapters?: readonly VideoChapter[];
 }) {
   const {
     adapter,
@@ -121,6 +125,8 @@ export function usePlayerKeyboardShortcuts(opts: {
   onNextRef.current = opts.onNext;
   const onToggleCaptionsRef = useRef(opts.onToggleCaptions);
   onToggleCaptionsRef.current = opts.onToggleCaptions;
+  const chaptersRef = useRef(opts.chapters);
+  chaptersRef.current = opts.chapters;
   // The seek key being held (its auto-repeat took over), if any.
   const heldSeekKeyRef = useRef<string | null>(null);
 
@@ -285,8 +291,12 @@ export function usePlayerKeyboardShortcuts(opts: {
       ) {
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
+      // Option (Alt) only with ← →, for chapters; every other combo is the
+      // browser's or the OS's.
+      const chapterKey =
+        e.altKey && (key === "arrowleft" || key === "arrowright");
+      if (e.metaKey || e.ctrlKey || (e.altKey && !chapterKey)) return;
       const seekPercent = e.shiftKey ? null : seekPercentFromCode(e.code);
       const inPlayer =
         Boolean(shellRef.current?.contains(document.activeElement)) || fsActive;
@@ -298,6 +308,21 @@ export function usePlayerKeyboardShortcuts(opts: {
         // presses the button); the rest unless a control owns the keys.
         if (key === " " && active && active !== document.body) return;
         if (active instanceof HTMLElement && ownsKeys(active)) return;
+      }
+      if (chapterKey) {
+        const target = chapterJumpTarget(
+          chaptersRef.current ?? [],
+          adapter.currentTime,
+          key === "arrowright" ? 1 : -1,
+        );
+        // No chapters (or none further): leave the key alone.
+        if (target === null) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        // A plain seek: the chrome shows the chapter's title, not a ±seconds badge.
+        adapter.seek(clampTime(target, adapter.duration));
+        ping();
+        return;
       }
       if ((key === "n" || key === "p") && e.shiftKey) {
         const go = key === "n" ? onNextRef.current : onPreviousRef.current;

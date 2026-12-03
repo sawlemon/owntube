@@ -123,6 +123,13 @@ export function toVideoDetail(
     relatedVideos: d.related.map(toUnifiedVideo),
     storyboard: toStoryboard(d.storyboard),
     ...(d.heatmap ? { heatmap: d.heatmap } : {}),
+    ...(d.chapters.length > 1
+      ? {
+          chapters: d.chapters
+            .map((c) => ({ startSeconds: c.startSec, title: c.title }))
+            .sort((a, b) => a.startSeconds - b.startSeconds),
+        }
+      : {}),
     thumbnailUrl: summary.thumbnailUrl,
     durationSeconds: summary.durationSeconds,
     viewCount: summary.viewCount,

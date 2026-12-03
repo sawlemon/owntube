@@ -289,6 +289,7 @@ export function PlayerChrome({
     globalShortcuts: !miniMode && !shortsMode,
     onPrevious: showPrevNext ? playPrevious : undefined,
     onNext: showPrevNext && nextUp ? onPlayNext : undefined,
+    chapters,
     onToggleCaptions:
       captions.kind === "tracks" && captions.items.length > 0
         ? () => captions.setActive(captions.activeIndex === null ? 0 : null)

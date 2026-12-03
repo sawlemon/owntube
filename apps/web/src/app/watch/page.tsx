@@ -219,10 +219,15 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       )
     : undefined;
   const poster = detail?.thumbnailUrl;
-  const chapters = parseChaptersFromDescription(
-    detail?.description,
-    detail?.durationSeconds,
-  );
+  // YouTube's own list first (it has automatic chapters too); the
+  // description's timestamps when YouTube has none.
+  const chapters =
+    detail?.chapters && detail.chapters.length > 1
+      ? detail.chapters
+      : parseChaptersFromDescription(
+          detail?.description,
+          detail?.durationSeconds,
+        );
   const publishedLabel = formatPublishedLabel(
     detail?.publishedText,
     detail?.publishedAt,
