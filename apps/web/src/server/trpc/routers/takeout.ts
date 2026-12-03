@@ -254,6 +254,18 @@ function parseSubscriptionChannelIds(csv: string): string[] {
   return Array.from(new Set(ids));
 }
 
+/** Each video once, at its latest watch, in the order first seen. */
+export function latestWatchPerVideo<
+  T extends { videoId: string; startedAt: number },
+>(rows: readonly T[]): T[] {
+  const byVideo = new Map<string, T>();
+  for (const row of rows) {
+    const kept = byVideo.get(row.videoId);
+    if (!kept || row.startedAt > kept.startedAt) byVideo.set(row.videoId, row);
+  }
+  return [...byVideo.values()];
+}
+
 export const takeoutRouter = router({
   importHistory: protectedProcedure
     .input(takeoutInputSchema)
@@ -331,19 +343,23 @@ export const takeoutRouter = router({
         }
       }
 
+      // One active row per (user, video), as in migration 0009: Takeout lists
+      // every rewatch, so keep each video's latest watch.
+      const latest = latestWatchPerVideo(rows);
       ctx.db.transaction((tx) => {
         if (input.replaceExisting) {
           tx.delete(watchHistory)
             .where(eq(watchHistory.userId, ctx.userId))
             .run();
         }
-        for (const r of rows) {
-          tx.insert(watchHistory).values(r).run();
+        for (const r of latest) {
+          // A video already in the history (watched here) keeps its own row.
+          tx.insert(watchHistory).values(r).onConflictDoNothing().run();
         }
       });
       clearRecommendationCachesForUser(ctx.userId);
 
-      return { imported: rows.length };
+      return { imported: latest.length };
     }),
   importSubscriptions: protectedProcedure
     .input(takeoutSubscriptionsInputSchema)

@@ -40,6 +40,61 @@ describe("takeoutRouter", () => {
     sqlite.close();
   });
 
+  it("keeps one row per video for rewatches and videos already watched here", async () => {
+    const { db, sqlite } = createTestDb();
+    const ts = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "takeout-rewatch@example.com",
+        passwordHash: "x",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      .returning({ id: users.id })
+      .get();
+    db.insert(watchHistory)
+      .values({
+        userId: user.id,
+        videoId: "jNQXAC9IVRw",
+        channelId: "UC4QobU6STFB0P71PMvOGN5A",
+        startedAt: ts,
+        durationWatched: 19,
+        completed: 1,
+        isDeleted: 0,
+        createdAt: ts,
+      })
+      .run();
+    const caller = appRouter.createCaller({ db, userId: user.id });
+    const watch = (videoId: string, time: string) => ({
+      titleUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      subtitles: [
+        { url: "https://www.youtube.com/channel/UC38IQsAvIsxxjztdMZQtwHA" },
+      ],
+      time,
+    });
+    // Takeout lists every rewatch, newest first.
+    const payload = JSON.stringify([
+      watch("dQw4w9WgXcQ", "2024-01-03T10:00:00.000Z"),
+      watch("jNQXAC9IVRw", "2024-01-02T10:00:00.000Z"),
+      watch("dQw4w9WgXcQ", "2024-01-01T10:00:00.000Z"),
+    ]);
+    const res = await caller.takeout.importHistory({
+      payloadJson: payload,
+      replaceExisting: false,
+    });
+    expect(res.imported).toBe(2);
+    const rows = db.select().from(watchHistory).all();
+    expect(rows).toHaveLength(2);
+    const rick = rows.find((r) => r.videoId === "dQw4w9WgXcQ");
+    expect(rick?.startedAt).toBe(Date.parse("2024-01-03T10:00:00.000Z") / 1000);
+    // The row watched here is left as it was.
+    const zoo = rows.find((r) => r.videoId === "jNQXAC9IVRw");
+    expect(zoo?.startedAt).toBe(ts);
+    expect(zoo?.durationWatched).toBe(19);
+    sqlite.close();
+  });
+
   it("imports watch-history.html entries", async () => {
     const { db, sqlite } = createTestDb();
     const ts = Math.floor(Date.now() / 1000);
