@@ -79,3 +79,24 @@ describe("selectSubscriptionsForBuild", () => {
     ).toEqual(selectSubscriptionsForBuild(all, 1, 200 * DAY));
   });
 });
+
+describe("candidate windows with a pool epoch", () => {
+  const subs = Array.from(
+    { length: 100 },
+    (_, i) => `UC${String(i).padStart(3, "0")}`,
+  );
+
+  it("an epoch moves the window on by one slice, like the next day", () => {
+    const today = selectSubscriptionsForBuild(subs, 1, 0, 10);
+    const nextSlice = selectSubscriptionsForBuild(subs, 1, 0, 10, 1);
+    expect(nextSlice).toEqual(selectSubscriptionsForBuild(subs, 1, 86_400, 10));
+    expect(nextSlice.filter((id) => today.includes(id))).toEqual([]);
+  });
+
+  it("moves the keyword window too", () => {
+    const keywords = Array.from({ length: 30 }, (_, i) => `kw${i}`);
+    const today = selectKeywordsForBuild(keywords, 1, 0, 5);
+    const next = selectKeywordsForBuild(keywords, 1, 0, 5, 1);
+    expect(next.filter((k) => today.includes(k))).toEqual([]);
+  });
+});

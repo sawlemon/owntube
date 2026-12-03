@@ -13,8 +13,12 @@ import type { AppDb } from "@/server/db/client";
 import { interactions, watchHistory } from "@/server/db/schema";
 import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
-import { getPersonalizedFeedVideos } from "@/server/recommendation/engine";
+import {
+  clearRecommendationCachesForUser,
+  getPersonalizedFeedVideos,
+} from "@/server/recommendation/engine";
 import { feedRotation } from "@/server/recommendation/feed-rotation";
+import { advancePoolEpoch } from "@/server/recommendation/pool-epoch";
 import { settlePoolBuild } from "@/server/recommendation/pool-invalidation";
 import { trendingTailRelevance } from "@/server/recommendation/scoring";
 import {
@@ -405,6 +409,46 @@ async function getHomeStream(
   return { stream, coldStart };
 }
 
+/**
+ * Share of the rotating picks already shown at which a new view asks for fresh
+ * candidates: past it, the rotation can only reshuffle what the user has seen.
+ */
+const SHOWN_SHARE_FOR_NEW_CANDIDATES = 0.5;
+
+/**
+ * Starts a pool build over the next slice of subscriptions and keywords
+ * (pool-epoch.ts) and stores its stream, in the background: this load keeps
+ * the current stream and the next one gets the new videos. Strong picks still
+ * rank first in the new stream if they still score.
+ */
+function refreshCandidatesInBackground(
+  db: HomeFeedDb,
+  userId: number,
+  opts: HomeStreamOpts,
+): void {
+  const settings = getUserSettings(db, userId);
+  const key = homeStreamCacheKey(
+    userId,
+    opts.region,
+    settings.personalizedFeedOnly,
+  );
+  if (homeStreamRefreshInFlight.has(key)) return;
+  if (!advancePoolEpoch(userId)) return;
+  clearRecommendationCachesForUser(userId);
+  logger.info("feed.home_new_candidates", { userId, region: opts.region });
+  const refresh = materializeHomeFeed(db, userId, opts)
+    .catch((error: unknown) => {
+      logger.warn("feed.home_new_candidates_failed", {
+        userId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    })
+    .finally(() => {
+      homeStreamRefreshInFlight.delete(key);
+    });
+  homeStreamRefreshInFlight.set(key, refresh);
+}
+
 /** Recompute + materialize a user's home stream (used by the cache warmer). */
 export async function materializeHomeFeed(
   db: HomeFeedDb,
@@ -451,6 +495,18 @@ export const feedRouter = router({
           },
         );
         const view = input?.view;
+        if (
+          view &&
+          ranked.length > 0 &&
+          feedRotation.isNewView(ctx.userId, view) &&
+          feedRotation.shownShare(ctx.userId, ranked) >=
+            SHOWN_SHARE_FOR_NEW_CANDIDATES
+        ) {
+          refreshCandidatesInBackground(ctx.db, ctx.userId, {
+            pageSize,
+            region,
+          });
+        }
         // An empty stream (cold SSR miss) must not fix an empty order.
         const stream =
           view && ranked.length > 0

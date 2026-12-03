@@ -1,7 +1,10 @@
 /**
  * Rotation for the Recommended feed: every new view (opening or reloading the
- * page) moves videos already shown in earlier views down the stream, so a
- * reload brings picks the user has not seen yet. Within one view the order is
+ * page) puts the picks not shown yet before the ones earlier views showed, so
+ * a reload brings videos the user has not seen. Strong picks are the
+ * exception: they keep their place until watched or dismissed, so only the
+ * medium and weak ones make way. Once most of the stream has been shown, the
+ * feed asks for new candidates (pool-epoch.ts). Within one view the order is
  * fixed — refetches after a like or a refocus, and every page of the scroll,
  * read the same order, so the feed never reshuffles under the user.
  *
@@ -10,10 +13,12 @@
  */
 
 /**
- * Places a video moves down for each earlier view it was shown in: about two
- * and a half 24-video pages, so the first pages after a reload are all new.
+ * Relevance (`recoScore`) at which a pick counts as strong and is not rotated
+ * away. About the top 5% of a typical pool (measured: p05 0.82, median 0.55).
  */
-export const SLOTS_PER_SHOWING = 60;
+export const STRONG_SCORE = 0.8;
+/** Strong picks held in place at most: about one shelf, so reloads still bring new videos. */
+export const MAX_STRONG = 12;
 /** Showings older than this no longer count. */
 export const SHOWN_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 /** Views kept per user (a few tabs at once). */
@@ -23,21 +28,35 @@ const MAX_SHOWN_PER_USER = 3000;
 
 type Shown = { views: number; lastShownAt: number };
 
+/** The picks held in place: the first `MAX_STRONG` at `STRONG_SCORE` or above. */
+export function strongPicks(
+  stream: readonly { videoId: string; recoScore?: number }[],
+): Set<string> {
+  const out = new Set<string>();
+  for (const video of stream) {
+    if (out.size >= MAX_STRONG) break;
+    if ((video.recoScore ?? 0) >= STRONG_SCORE) out.add(video.videoId);
+  }
+  return out;
+}
+
 /**
- * The stream for a new view: each video sinks `SLOTS_PER_SHOWING` places per
- * earlier view it was shown in. On a tie the less-shown video goes first, then
- * the ranking's order.
+ * The stream for a new view: the less often a video was shown in earlier
+ * views, the earlier it comes, then the ranking's order. The strong picks
+ * count as never shown, so they keep their rank at the top.
  */
-export function rotateStream<T extends { videoId: string }>(
+export function rotateStream<T extends { videoId: string; recoScore?: number }>(
   stream: readonly T[],
   timesShown: (videoId: string) => number,
 ): T[] {
+  const strong = strongPicks(stream);
   return stream
-    .map((video, index) => {
-      const shown = timesShown(video.videoId);
-      return { video, key: index + SLOTS_PER_SHOWING * shown, shown, index };
-    })
-    .sort((a, b) => a.key - b.key || a.shown - b.shown || a.index - b.index)
+    .map((video, index) => ({
+      video,
+      shown: strong.has(video.videoId) ? 0 : timesShown(video.videoId),
+      index,
+    }))
+    .sort((a, b) => a.shown - b.shown || a.index - b.index)
     .map((entry) => entry.video);
 }
 
@@ -91,8 +110,28 @@ export function createFeedRotation(now: () => number = Date.now) {
   }
 
   return {
+    isNewView(userId: number, viewId: string): boolean {
+      return !users.get(userId)?.views.some((v) => v.id === viewId);
+    },
+
+    /**
+     * Share of the stream's rotating picks (all but the strong ones) shown in
+     * earlier views: near 1, a new view can only reshuffle them.
+     */
+    shownShare(
+      userId: number,
+      stream: readonly { videoId: string; recoScore?: number }[],
+    ): number {
+      const s = state(userId);
+      const strong = strongPicks(stream);
+      const rotating = stream.filter((v) => !strong.has(v.videoId));
+      if (rotating.length === 0) return 0;
+      const shown = rotating.filter((v) => timesShown(s, v.videoId) > 0);
+      return shown.length / rotating.length;
+    },
+
     /** The stream in the order of view `viewId`, starting the view if it is new. */
-    order<T extends { videoId: string }>(
+    order<T extends { videoId: string; recoScore?: number }>(
       userId: number,
       viewId: string,
       stream: readonly T[],

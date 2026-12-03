@@ -103,7 +103,10 @@ function diversifiedRowToVideo(row: ScoredVideo): UnifiedVideo {
     titleVector: _tv,
     ...video
   } = row;
-  return video;
+  const score = row.preMmrRawScore ?? row.rawScore;
+  return Number.isFinite(score)
+    ? { ...video, recoScore: Math.round(score * 1000) / 1000 }
+    : video;
 }
 
 function diversifiedToVideos(

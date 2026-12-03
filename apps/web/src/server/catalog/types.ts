@@ -56,6 +56,12 @@ export const unifiedVideoSchema = z.object({
   isShort: z.boolean().optional(),
   /** Why this row was recommended (personalized feed only). */
   recommendationReason: recommendationReasonSchema.optional(),
+  /**
+   * The recommender's relevance for this row before diversification, about
+   * 0-1 (personalized feed only). Strong picks keep their place on reload
+   * (feed-rotation.ts).
+   */
+  recoScore: z.number().optional(),
 });
 
 export type UnifiedVideo = z.infer<typeof unifiedVideoSchema>;

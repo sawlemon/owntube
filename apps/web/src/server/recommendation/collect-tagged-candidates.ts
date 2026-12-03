@@ -9,6 +9,7 @@ import type { UnifiedVideo } from "@/server/catalog/types";
 import type { AppDb } from "@/server/db/client";
 import { subscriptions } from "@/server/db/schema";
 import { useColdStartBlend } from "@/server/recommendation/coldstart";
+import { poolEpoch } from "@/server/recommendation/pool-epoch";
 import type { UserSignals } from "@/server/recommendation/signals";
 
 const MIN_WATCH_ROWS_FOR_HISTORY_POOL = 3;
@@ -64,6 +65,8 @@ export function selectKeywordsForBuild(
   userId: number,
   nowSec: number,
   perBuild = KEYWORDS_PER_BUILD,
+  /** Extra slices on top of the day's (pool-epoch.ts). */
+  epoch = 0,
 ): string[] {
   const seen = new Set<string>();
   const cleaned: string[] = [];
@@ -75,7 +78,7 @@ export function selectKeywordsForBuild(
     cleaned.push(k);
   }
   if (cleaned.length <= perBuild) return cleaned;
-  const day = Math.floor(nowSec / 86_400);
+  const day = Math.floor(nowSec / 86_400) + epoch;
   const start =
     (((day * perBuild + userId) % cleaned.length) + cleaned.length) %
     cleaned.length;
@@ -96,10 +99,12 @@ export function selectSubscriptionsForBuild(
   userId: number,
   nowSec: number,
   perBuild = SUBSCRIPTIONS_PER_BUILD,
+  /** Extra slices on top of the day's (pool-epoch.ts). */
+  epoch = 0,
 ): string[] {
   const sorted = [...new Set(subscribedChannelIds)].filter(Boolean).sort();
   if (sorted.length <= perBuild) return sorted;
-  const day = Math.floor(nowSec / 86_400);
+  const day = Math.floor(nowSec / 86_400) + epoch;
   const start =
     (((day * perBuild + userId) % sorted.length) + sorted.length) %
     sorted.length;
@@ -210,7 +215,13 @@ export async function collectTaggedVideoCandidates(
     .map((r) => r.channelId);
   const subscribedSet = new Set(subscribedChannelIds);
   await fetchChannelHeads(
-    selectSubscriptionsForBuild(subscribedChannelIds, userId, nowSec),
+    selectSubscriptionsForBuild(
+      subscribedChannelIds,
+      userId,
+      nowSec,
+      SUBSCRIPTIONS_PER_BUILD,
+      poolEpoch(userId),
+    ),
     VIDEOS_PER_SUBSCRIPTION,
     "subscription",
     { dedicated: true },
@@ -268,7 +279,13 @@ export async function collectTaggedVideoCandidates(
   // "Refine recommendations" keywords seed upstream searches so the pool can
   // surface topics the user is interested in but has not watched yet — the
   // taste model only re-ranks the candidate pool, it cannot conjure candidates.
-  const keywords = selectKeywordsForBuild(tasteKeywords, userId, nowSec);
+  const keywords = selectKeywordsForBuild(
+    tasteKeywords,
+    userId,
+    nowSec,
+    KEYWORDS_PER_BUILD,
+    poolEpoch(userId),
+  );
   for (let i = 0; i < keywords.length; i += KEYWORD_SEARCH_CONCURRENCY) {
     const batch = keywords.slice(i, i + KEYWORD_SEARCH_CONCURRENCY);
     const settled = await Promise.allSettled(
