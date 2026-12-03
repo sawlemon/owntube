@@ -2,6 +2,7 @@ import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { watchHistory } from "@/server/db/schema";
 import { clearRecommendationCachesForUser } from "@/server/recommendation/engine";
+import { loadFillerTerms } from "@/server/recommendation/filler-terms";
 import { suggestKeywords } from "@/server/recommendation/keyword-suggestions";
 import { buildTasteDeckVideos } from "@/server/recommendation/taste-deck-pool";
 import { getTopicSuggestions } from "@/server/recommendation/topic-suggestions";
@@ -57,7 +58,11 @@ export const tasteRouter = router({
       .all();
     return suggestKeywords(
       rows.map((r) => ({ ...r, title: r.title ?? "" })),
-      { now: nowUnix(), exclude: settings.tasteKeywords ?? [] },
+      {
+        now: nowUnix(),
+        exclude: settings.tasteKeywords ?? [],
+        filler: loadFillerTerms(ctx.db),
+      },
     );
   }),
 

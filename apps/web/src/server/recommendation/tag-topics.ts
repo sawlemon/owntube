@@ -48,15 +48,23 @@ function namesChannel(
   return t.includes(c) || c.includes(t);
 }
 
-function saysNothing(tag: string): boolean {
+function saysNothing(tag: string, filler: ReadonlySet<string>): boolean {
   if (tag.length < 3 || tag.length > 40) return true;
+  if (filler.has(tag)) return true;
   const words = tag.split(" ");
-  return words.every((w) => STOPWORDS.has(w) || /^\d+$/.test(w));
+  return words.every(
+    (w) => STOPWORDS.has(w) || filler.has(w) || /^\d+$/.test(w),
+  );
 }
 
+/**
+ * `filler`: terms the topic model judged filler (filler-terms.ts), on top of
+ * STOPWORDS.
+ */
 export function countTags(
   videos: readonly VideoTags[],
   now: number,
+  filler: ReadonlySet<string> = new Set(),
 ): { tags: (TagCount & { weight: number })[]; categories: CategoryCount[] } {
   // Per channel: how many of its watched videos carry each tag; per tag: the
   // channels using it.
@@ -69,7 +77,9 @@ export function countTags(
     const tags = new Set(
       v.tags
         .map(normalizeTag)
-        .filter((t) => !saysNothing(t) && !namesChannel(t, v.channelName)),
+        .filter(
+          (t) => !saysNothing(t, filler) && !namesChannel(t, v.channelName),
+        ),
     );
     const ch = perChannel.get(v.channelId) ?? { videos: 0, tags: new Map() };
     ch.videos += 1;

@@ -6,6 +6,7 @@ import {
   videoTopics,
   watchHistory,
 } from "@/server/db/schema";
+import { loadFillerTerms } from "@/server/recommendation/filler-terms";
 import { suggestKeywords } from "@/server/recommendation/keyword-suggestions";
 import {
   type DistilledTopic,
@@ -18,6 +19,10 @@ import {
   countTags,
   localTagTopics,
 } from "@/server/recommendation/tag-topics";
+import {
+  loadWatchedVideoTopics,
+  titledVideos,
+} from "@/server/recommendation/topic-inputs";
 import { getUserSettings } from "@/server/settings/profile";
 
 /**
@@ -90,38 +95,10 @@ async function build(
   llm: LlmConfig | null,
   fetchImpl: typeof fetch,
 ): Promise<TopicSuggestions> {
-  const rows = db
-    .select({
-      channelId: watchHistory.channelId,
-      channelName: watchHistory.channelName,
-      title: watchHistory.videoTitle,
-      watchedAt: watchHistory.startedAt,
-      tagsJson: videoTopics.tagsJson,
-      category: videoTopics.category,
-    })
-    .from(watchHistory)
-    .innerJoin(videoTopics, eq(videoTopics.videoId, watchHistory.videoId))
-    .where(and(eq(watchHistory.userId, userId), eq(watchHistory.isDeleted, 0)))
-    .all();
-  const watched =
-    db
-      .select({ n: count() })
-      .from(watchHistory)
-      .where(
-        and(eq(watchHistory.userId, userId), eq(watchHistory.isDeleted, 0)),
-      )
-      .get()?.n ?? 0;
-  const videos = rows.map((r) => {
-    let tags: string[] = [];
-    try {
-      const parsed = JSON.parse(r.tagsJson) as unknown;
-      if (Array.isArray(parsed))
-        tags = parsed.filter((t) => typeof t === "string");
-    } catch {}
-    return { ...r, tags };
-  });
+  const { videos, watched } = loadWatchedVideoTopics(db, userId);
+  const filler = loadFillerTerms(db);
   const withTags = videos.filter((v) => v.tags.length > 0).length;
-  const counted = countTags(videos, now);
+  const counted = countTags(videos, now, filler);
   const existingKeywords = getUserSettings(db, userId).tasteKeywords ?? [];
   const have = new Set(existingKeywords.map((k) => k.toLowerCase()));
   const local = localTagTopics(
@@ -131,10 +108,11 @@ async function build(
   let source: TopicSuggestions["source"] = "local";
   let topics: DistilledTopic[] = local;
   if (llm && counted.tags.length > 0) {
-    const titleTerms = suggestKeywords(
-      videos.flatMap((v) => (v.title ? [{ ...v, title: v.title }] : [])),
-      { now, exclude: existingKeywords },
-    ).map((s) => s.keyword);
+    const titleTerms = suggestKeywords(titledVideos(videos), {
+      now,
+      exclude: existingKeywords,
+      filler,
+    }).map((s) => s.keyword);
     try {
       const distilled = await distillTopics(
         {

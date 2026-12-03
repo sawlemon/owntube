@@ -9,6 +9,8 @@ import * as schema from "@/server/db/schema";
 import { watchQueue } from "@/server/db/schema";
 import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
+import { refreshFillerTerms } from "@/server/recommendation/filler-terms";
+import { llmConfigFromEnv } from "@/server/recommendation/llm-topics";
 import { shelfUpstreamLimit } from "@/server/recommendation/shorts-feed";
 import { fillVideoTopics } from "@/server/recommendation/topic-fill";
 import {
@@ -344,6 +346,17 @@ async function warmVideoTopics(db: AppDb): Promise<boolean> {
     logLine(
       `warm-cache: video topics — filled=${filled} gone=${gone}${stopped ? " (YouTube refused, resuming next cycle)" : ""}`,
     );
+    // The topic model sorts newly seen terms into subjects and filler (at most
+    // every few hours, only once enough are new). A failure here costs only
+    // the learning, so it never fails the cycle.
+    const learned = await refreshFillerTerms(db, llmConfigFromEnv()).catch(
+      () => ({ decided: 0, filler: 0 }),
+    );
+    if (learned.decided > 0) {
+      logLine(
+        `warm-cache: filler terms — decided=${learned.decided} filler=${learned.filler}`,
+      );
+    }
     return !stopped;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

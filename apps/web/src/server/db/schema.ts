@@ -363,6 +363,17 @@ export const userTopicSuggestions = sqliteTable("user_topic_suggestions", {
   createdAt: integer("created_at").notNull(),
 });
 
+/**
+ * The topic model's verdict on a word or phrase from titles and tags: filler
+ * ("gameplay", "weird") or a subject (server/recommendation/filler-terms).
+ */
+export const termVerdicts = sqliteTable("term_verdicts", {
+  term: text("term").primaryKey(),
+  /** 1 = filler, 0 = names a subject. */
+  filler: integer("filler").notNull(),
+  decidedAt: integer("decided_at").notNull(),
+});
+
 export const watchQueue = sqliteTable(
   "watch_queue",
   {

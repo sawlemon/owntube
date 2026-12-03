@@ -68,12 +68,21 @@ describe("suggestKeywords", () => {
     expect(result).toContain("anirudh");
   });
 
-  it("leaves out keywords the user already has", () => {
+  it("leaves out keywords the user already has, and learned filler", () => {
     const history = ["A", "B", "C", "D"].map((ch) =>
       watched(`Steam Deck tips`, `Chan ${ch}`),
     );
     expect(
       keywords(suggestKeywords(history, { now: NOW, exclude: ["Steam Deck"] })),
+    ).toEqual(["tips"]);
+    expect(
+      keywords(
+        suggestKeywords(history, {
+          now: NOW,
+          exclude: ["Steam Deck"],
+          filler: new Set(["tips"]),
+        }),
+      ),
     ).toEqual([]);
   });
 

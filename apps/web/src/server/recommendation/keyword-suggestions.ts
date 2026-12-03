@@ -7,7 +7,12 @@
  * ("dji osmo action" rather than "dji").
  */
 
-/** Words that say nothing about an interest: grammar, YouTube boilerplate, title filler. */
+/**
+ * The fixed floor of words that say nothing about an interest: grammar and
+ * the most common YouTube wording. Do not grow it by hand: other filler is
+ * learned from the topic model (filler-terms.ts), which keeps up as tastes
+ * and titles change.
+ */
 export const STOPWORDS: ReadonlySet<string> = new Set(
   `a an the and or but if then so of to in on at by for with from as is are was were be been
 being it its this that these those i me my we our you your he she they them his her their what
@@ -24,9 +29,7 @@ lyric lyrics hd 4k version edit edition minutes hours mins hour minute vlog chan
 season game games movie movies worst bad good better great funny funniest stupid crazy insane
 amazing ultimate epic everything nothing something someone everyone tried try trying test tested
 finally still much many lot big small little old young back need want know think see look watch
-watched play played playing pro terrible wrong show free tips tricks guide explained gameplay commentary walkthrough weird`.split(
-    /\s+/,
-  ),
+watched play played playing`.split(/\s+/),
 );
 
 const NGRAM_WEIGHT = [0, 1, 1.3, 1.5];
@@ -87,10 +90,15 @@ function tokens(text: string): string[] {
   );
 }
 
-function usable(word: string, channelWords: ReadonlySet<string>): boolean {
+function usable(
+  word: string,
+  channelWords: ReadonlySet<string>,
+  filler: ReadonlySet<string>,
+): boolean {
   return (
     word.length >= 3 &&
     !STOPWORDS.has(word) &&
+    !filler.has(word) &&
     !/^\d+$/.test(word) &&
     !channelWords.has(word)
   );
@@ -106,9 +114,16 @@ function isSubset(a: readonly string[], b: readonly string[]): boolean {
 
 export function suggestKeywords(
   watched: readonly WatchedTitle[],
-  opts: { now: number; exclude?: readonly string[]; limit?: number },
+  opts: {
+    now: number;
+    exclude?: readonly string[];
+    limit?: number;
+    /** Terms the topic model judged filler (filler-terms.ts), on top of STOPWORDS. */
+    filler?: ReadonlySet<string>;
+  },
 ): KeywordSuggestion[] {
   const limit = opts.limit ?? 16;
+  const filler = opts.filler ?? new Set<string>();
   const excluded = new Set(
     (opts.exclude ?? []).flatMap((k) => [k.toLowerCase().trim(), ...tokens(k)]),
   );
@@ -121,8 +136,12 @@ export function suggestKeywords(
     for (let n = 1; n <= 3; n++) {
       for (let i = 0; i + n <= words.length; i++) {
         const gram = words.slice(i, i + n);
-        if (gram.every((w) => usable(w, channelWords)))
-          grams.add(gram.join(" "));
+        const joined = gram.join(" ");
+        if (
+          gram.every((w) => usable(w, channelWords, filler)) &&
+          !filler.has(joined)
+        )
+          grams.add(joined);
       }
     }
     return { channel, grams, weight: 0.5 ** (ageDays / HALF_LIFE_DAYS) };

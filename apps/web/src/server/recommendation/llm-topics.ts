@@ -90,16 +90,7 @@ export function parseDistillAnswer(
   content: string,
   existingKeywords: readonly string[],
 ): DistilledTopic[] {
-  const start = content.indexOf("{");
-  const end = content.lastIndexOf("}");
-  if (start === -1 || end <= start) return [];
-  let raw: unknown;
-  try {
-    raw = JSON.parse(content.slice(start, end + 1));
-  } catch {
-    return [];
-  }
-  const parsed = answerSchema.safeParse(raw);
+  const parsed = answerSchema.safeParse(jsonObjectIn(content));
   if (!parsed.success) return [];
   const seen = new Set(existingKeywords.map((k) => k.toLowerCase().trim()));
   const out: DistilledTopic[] = [];
@@ -121,6 +112,24 @@ export async function distillTopics(
   config: LlmConfig,
   fetchImpl: typeof fetch = fetch,
 ): Promise<DistilledTopic[]> {
+  const content = await chat(
+    config,
+    SYSTEM_PROMPT,
+    buildDistillPrompt(input),
+    fetchImpl,
+  );
+  return content === null
+    ? []
+    : parseDistillAnswer(content, input.existingKeywords);
+}
+
+/** One chat completion: the answer's text, null when it has none; throws on a failed call. */
+export async function chat(
+  config: LlmConfig,
+  system: string,
+  user: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
   const res = await fetchImpl(`${config.baseUrl}/chat/completions`, {
     method: "POST",
     headers: {
@@ -130,8 +139,8 @@ export async function distillTopics(
     body: JSON.stringify({
       model: config.model,
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: buildDistillPrompt(input) },
+        { role: "system", content: system },
+        { role: "user", content: user },
       ],
     }),
     signal: AbortSignal.timeout(config.timeoutMs),
@@ -143,6 +152,17 @@ export async function distillTopics(
     choices?: { message?: { content?: unknown } }[];
   };
   const content = body.choices?.[0]?.message?.content;
-  if (typeof content !== "string") return [];
-  return parseDistillAnswer(content, input.existingKeywords);
+  return typeof content === "string" ? content : null;
+}
+
+/** The JSON object in a model's answer (models like to wrap it in prose). */
+export function jsonObjectIn(content: string): unknown {
+  const start = content.indexOf("{");
+  const end = content.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(content.slice(start, end + 1));
+  } catch {
+    return null;
+  }
 }
