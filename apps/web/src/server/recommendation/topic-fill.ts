@@ -77,7 +77,13 @@ export async function fillVideoTopics(
   fetchTopics: FetchTopics = fetchVideoTopics,
   pauseMs = PAUSE_MS,
   failures: Map<string, number> = temporaryFailures,
-): Promise<{ filled: number; gone: number; stopped: boolean }> {
+): Promise<{
+  filled: number;
+  gone: number;
+  stopped: boolean;
+  /** Why it stopped: the refusal YouTube (or the gateway) gave. */
+  reason?: string;
+}> {
   const ids = videosMissingTopics(db, limit);
   let filled = 0;
   let gone = 0;
@@ -101,7 +107,11 @@ export async function fillVideoTopics(
         const count = (failures.get(id) ?? 0) + 1;
         if (count < MAX_TEMPORARY_FAILURES) {
           failures.set(id, count);
-          return { filled, gone, stopped: true };
+          const reason =
+            result.reason instanceof Error
+              ? result.reason.message
+              : String(result.reason);
+          return { filled, gone, stopped: true, reason };
         }
         failures.delete(id);
         saveVideoTopics(db, id, { tags: [] });

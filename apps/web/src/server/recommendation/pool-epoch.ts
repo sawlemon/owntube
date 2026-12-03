@@ -10,6 +10,11 @@
 
 /** Advances at most this often per user: each one fetches a new slice upstream. */
 export const MIN_ADVANCE_INTERVAL_MS = 3 * 60 * 1000;
+/**
+ * The cache warmer's pace: the gateway keeps a channel page 30 min, so moving
+ * on every 30 min fetches as many channel pages as refreshing one slice did.
+ */
+export const WARM_ADVANCE_INTERVAL_MS = 30 * 60 * 1000;
 
 const epochs = new Map<number, { epoch: number; advancedAt: number }>();
 
@@ -18,9 +23,13 @@ export function poolEpoch(userId: number): number {
 }
 
 /** Moves the user's windows on by one slice; false when one moved too recently. */
-export function advancePoolEpoch(userId: number, now = Date.now()): boolean {
+export function advancePoolEpoch(
+  userId: number,
+  now = Date.now(),
+  minIntervalMs = MIN_ADVANCE_INTERVAL_MS,
+): boolean {
   const prev = epochs.get(userId);
-  if (prev && now - prev.advancedAt < MIN_ADVANCE_INTERVAL_MS) return false;
+  if (prev && now - prev.advancedAt < minIntervalMs) return false;
   epochs.set(userId, { epoch: (prev?.epoch ?? 0) + 1, advancedAt: now });
   return true;
 }

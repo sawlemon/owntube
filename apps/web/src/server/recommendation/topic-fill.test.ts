@@ -79,6 +79,7 @@ describe("fillVideoTopics", () => {
     for (let run = 0; run < 2; run++) {
       const res = await fillVideoTopics(db, 1, fetch, 0, failures);
       expect(res.stopped).toBe(true);
+      expect(res.reason).toBe("try again later");
       expect(videosMissingTopics(db, 10)).toEqual(["stuck", "after"]);
     }
     const third = await fillVideoTopics(db, 1, fetch, 0, failures);

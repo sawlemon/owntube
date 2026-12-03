@@ -4,6 +4,7 @@ import {
   fetchChannelPage,
   fetchVideoDetail,
   fetchVideoSummaries,
+  fetchVideoTopics,
   resolveChannelId,
 } from "@/server/catalog";
 import { fetchShortsFeed } from "@/server/catalog/shorts";
@@ -131,6 +132,31 @@ describe("catalog", () => {
     await expect(
       fetchVideoDetail({ videoId: "jNQXAC9IVRw" }),
     ).rejects.toBeInstanceOf(UpstreamUnavailableError);
+  });
+
+  it("keeps the tags of a video blocked by a copyright claim", async () => {
+    const detail = (keywords: string[]) => ({
+      ...summary("KJwsFI1i8Eg"),
+      description: "",
+      keywords,
+      captions: [],
+      chapters: [],
+      related: [],
+      unplayable: {
+        kind: "unplayable",
+        reason: "It was blocked due to the claimed content by Believe Music.",
+      },
+    });
+    gateway(() => ({ body: detail(["anirudh", "film song"]) }));
+    expect(await fetchVideoTopics("KJwsFI1i8Eg")).toEqual({
+      tags: ["anirudh", "film song"],
+      category: undefined,
+    });
+    // No description at all: YouTube refusing OwnTube, try again later.
+    gateway(() => ({ body: detail([]) }));
+    await expect(fetchVideoTopics("KJwsFI1i8Eg")).rejects.toBeInstanceOf(
+      UpstreamUnavailableError,
+    );
   });
 
   it("resolves a handle to a channel id", async () => {

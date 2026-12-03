@@ -9,8 +9,13 @@ import * as schema from "@/server/db/schema";
 import { watchQueue } from "@/server/db/schema";
 import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
+import { clearRecommendationCachesForUser } from "@/server/recommendation/engine";
 import { refreshFillerTerms } from "@/server/recommendation/filler-terms";
 import { llmConfigFromEnv } from "@/server/recommendation/llm-topics";
+import {
+  advancePoolEpoch,
+  WARM_ADVANCE_INTERVAL_MS,
+} from "@/server/recommendation/pool-epoch";
 import { shelfUpstreamLimit } from "@/server/recommendation/shorts-feed";
 import { fillVideoTopics } from "@/server/recommendation/topic-fill";
 import {
@@ -154,6 +159,14 @@ async function warmHomeFeeds(db: AppDb): Promise<boolean> {
       const userRegion = normalizeTrendingRegionStored(
         settings.trendingRegion ?? region,
       );
+      // Every 30 min a rebuild fetches the next slice of subscriptions and
+      // keywords, so a visit finds new videos waiting instead of the day's
+      // one pool. At that pace no more channel pages are fetched upstream than
+      // before: the gateway's 30 min channel cache made every other cycle
+      // refetch the one slice anyway.
+      if (advancePoolEpoch(userId, Date.now(), WARM_ADVANCE_INTERVAL_MS)) {
+        clearRecommendationCachesForUser(userId);
+      }
       await materializeHomeFeed(db, userId, {
         pageSize: 24,
         region: userRegion,
@@ -339,12 +352,12 @@ async function warmVideoDetails(
 /** Tags and categories for watched videos, for the keyword editor's topic suggestions. */
 async function warmVideoTopics(db: AppDb): Promise<boolean> {
   try {
-    const { filled, gone, stopped } = await fillVideoTopics(
+    const { filled, gone, stopped, reason } = await fillVideoTopics(
       db,
       warmTopicsLimit,
     );
     logLine(
-      `warm-cache: video topics — filled=${filled} gone=${gone}${stopped ? " (YouTube refused, resuming next cycle)" : ""}`,
+      `warm-cache: video topics — filled=${filled} gone=${gone}${stopped ? ` (stopped, resuming next cycle: ${reason ?? "?"})` : ""}`,
     );
     // The topic model sorts newly seen terms into subjects and filler (at most
     // every few hours, only once enough are new). A failure here costs only

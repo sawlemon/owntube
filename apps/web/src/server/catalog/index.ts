@@ -111,9 +111,10 @@ export function isGoneVideoError(error: unknown): boolean {
 
 /**
  * A video's YouTube tags and category. A video that will not play for us
- * (age-restricted, members-only) still answers with what YouTube says about
- * it; a removed or private one answers `gone`; YouTube refusing OwnTube for
- * now throws, so the caller tries again later.
+ * (age-restricted, members-only, blocked by a copyright claim) still answers
+ * with what YouTube says about it; a removed or private one answers `gone`;
+ * YouTube refusing OwnTube for now (a bot check, "try again later": no
+ * description at all) throws, so the caller tries again later.
  */
 export async function fetchVideoTopics(
   videoId: string,
@@ -125,9 +126,10 @@ export async function fetchVideoTopics(
     if (isGoneVideoError(error)) return { tags: [], gone: true };
     rethrow(error);
   }
+  const described = (d.keywords?.length ?? 0) > 0 || Boolean(d.category);
   if (
-    d.unplayable?.kind === "bot-check" ||
-    d.unplayable?.kind === "unplayable"
+    !described &&
+    (d.unplayable?.kind === "bot-check" || d.unplayable?.kind === "unplayable")
   ) {
     throw new UpstreamUnavailableError(
       `YouTube is refusing OwnTube right now. (${d.unplayable.reason})`,
