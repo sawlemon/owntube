@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { HydrationBoundary } from "@tanstack/react-query";
 import { createServerSideHelpers } from "@trpc/react-query/server";
 import { redirect } from "next/navigation";
@@ -31,6 +32,7 @@ function prefetchBlock(
   helpers: Helpers,
   block: HomeBlock,
   region: string,
+  view: string,
 ): Promise<unknown> {
   switch (block.type) {
     case "subscriptions":
@@ -55,6 +57,7 @@ function prefetchBlock(
       return helpers.feed.home.prefetchInfinite({
         region,
         pageSize: Math.min(48, Math.max(12, blockFetchCount(block))),
+        view,
       });
     case "explore":
       return helpers.live.list.prefetch({ limit: 60 });
@@ -89,15 +92,17 @@ export default async function HomePage() {
     settings?.trendingRegion ?? "US",
   );
 
+  // A new recommendation view per load, so Home leads with fresh picks.
+  const feedView = randomUUID();
   await Promise.allSettled([
     helpers.settings.get.prefetch(),
-    ...blocks.map((b) => prefetchBlock(helpers, b, region)),
+    ...blocks.map((b) => prefetchBlock(helpers, b, region, feedView)),
   ]);
 
   return (
     <main className="ot-page">
       <HydrationBoundary state={helpers.dehydrate()}>
-        <HomeBlocksClient initialBlocks={blocks} />
+        <HomeBlocksClient initialBlocks={blocks} feedView={feedView} />
       </HydrationBoundary>
     </main>
   );

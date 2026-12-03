@@ -1,7 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   SubscriptionTagFilter,
   type TagState,
@@ -455,15 +463,24 @@ export function SubscriptionTagShelf({
  */
 const TAG_SHELF_PAGE = 12;
 
+/**
+ * This visit's recommendation view (see feed-rotation.ts): each one leads with
+ * picks the last ones did not show. The server makes it per page load, so the
+ * prefetched shelf already matches; pull-to-refresh starts a new one.
+ */
+const FeedViewContext = createContext<string | undefined>(undefined);
+
 /** The personalized recommendation feed (same source as /recommended). */
 function RecommendedBlockBody({ block }: { block: HomeBlock }) {
   const settings = trpc.settings.get.useQuery();
   const region = settings.data?.trendingRegion ?? "US";
+  const view = useContext(FeedViewContext);
   const scrollable = isScrollRow(block);
   const query = trpc.feed.home.useInfiniteQuery(
     {
       region,
       pageSize: Math.min(48, Math.max(12, blockFetchCount(block))),
+      view,
     },
     {
       initialCursor: 0,
@@ -1444,11 +1461,17 @@ function AddBlockMenu({ onAdd }: { onAdd: (block: HomeBlock) => void }) {
  */
 export function HomeBlocksClient({
   initialBlocks,
+  feedView: initialFeedView,
 }: {
   /** Server-resolved block config, so the first render (and its queries) match
    *  the SSR-prefetched/hydrated data instead of flashing DEFAULT_HOME_BLOCKS. */
   initialBlocks?: HomeBlock[];
+  /** The server's view id for this load, matching its Recommended prefetch. */
+  feedView?: string;
 }) {
+  const [feedView, setFeedView] = useState(
+    () => initialFeedView ?? crypto.randomUUID(),
+  );
   const utils = trpc.useUtils();
   const settings = trpc.settings.get.useQuery();
   const update = trpc.settings.update.useMutation({
@@ -1496,6 +1519,8 @@ export function HomeBlocksClient({
     if (isRefreshing) return;
     setIsRefreshing(true);
     try {
+      // A new view: the Recommended shelf brings picks it has not shown yet.
+      setFeedView(crypto.randomUUID());
       await utils.invalidate();
     } finally {
       setIsRefreshing(false);
@@ -1507,178 +1532,180 @@ export function HomeBlocksClient({
   });
 
   return (
-    <div className="space-y-8" {...handlers}>
-      {isRefreshing ? (
-        <div className="flex items-center justify-center gap-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            className="h-3.5 w-3.5 animate-spin"
-            aria-hidden
-          >
-            <title>Refreshing</title>
-            <path
-              d="M21 12a9 9 0 1 1-6.219-8.56"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-            />
-          </svg>
-          Refreshing…
+    <FeedViewContext.Provider value={feedView}>
+      <div className="space-y-8" {...handlers}>
+        {isRefreshing ? (
+          <div className="flex items-center justify-center gap-2 py-1 text-xs text-[hsl(var(--muted-foreground))]">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              className="h-3.5 w-3.5 animate-spin"
+              aria-hidden
+            >
+              <title>Refreshing</title>
+              <path
+                d="M21 12a9 9 0 1 1-6.219-8.56"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+            </svg>
+            Refreshing…
+          </div>
+        ) : (
+          <PullToRefreshHint pull={pull} />
+        )}
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="m-0 text-2xl font-extrabold tracking-tight">Home</h1>
+          <div className="flex items-center gap-2">
+            {editing ? (
+              <AddBlockMenu onAdd={(b) => persist([b, ...blocks])} />
+            ) : null}
+            <Button
+              type="button"
+              size="sm"
+              variant={editing ? "default" : "outline"}
+              onClick={() => setEditing((e) => !e)}
+            >
+              {editing ? "Done" : "Edit"}
+            </Button>
+          </div>
         </div>
-      ) : (
-        <PullToRefreshHint pull={pull} />
-      )}
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="m-0 text-2xl font-extrabold tracking-tight">Home</h1>
-        <div className="flex items-center gap-2">
-          {editing ? (
-            <AddBlockMenu onAdd={(b) => persist([b, ...blocks])} />
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant={editing ? "default" : "outline"}
-            onClick={() => setEditing((e) => !e)}
-          >
-            {editing ? "Done" : "Edit"}
-          </Button>
-        </div>
-      </div>
 
-      {blocks.length === 0 ? (
-        <p className="rounded-[var(--radius-card)] border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted)_/_0.35)] py-14 text-center text-sm text-[hsl(var(--muted-foreground))]">
-          Your home is empty — hit <strong>Edit</strong> and add a block.
-        </p>
-      ) : null}
+        {blocks.length === 0 ? (
+          <p className="rounded-[var(--radius-card)] border border-dashed border-[hsl(var(--border))] bg-[hsl(var(--muted)_/_0.35)] py-14 text-center text-sm text-[hsl(var(--muted-foreground))]">
+            Your home is empty — hit <strong>Edit</strong> and add a block.
+          </p>
+        ) : null}
 
-      <ul className="min-w-0 max-w-full select-none space-y-12">
-        {blocks.map((block, i) => {
-          const label = homeBlockTitle(block);
-          return (
-            <li key={block.id} className="min-w-0 max-w-full space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {editing ? (
-                  <div className="flex items-center">
-                    <button
-                      type="button"
-                      className="flex h-7 w-7 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:pointer-events-none disabled:opacity-30"
-                      disabled={i === 0}
-                      onClick={() => moveBlock(i, -1)}
-                      title="Move up"
-                      aria-label={`Move ${label} up`}
-                    >
-                      <ChevronDownIcon className="h-4 w-4 rotate-180" />
-                    </button>
-                    <button
-                      type="button"
-                      className="flex h-7 w-7 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:pointer-events-none disabled:opacity-30"
-                      disabled={i === blocks.length - 1}
-                      onClick={() => moveBlock(i, 1)}
-                      title="Move down"
-                      aria-label={`Move ${label} down`}
-                    >
-                      <ChevronDownIcon className="h-4 w-4" />
-                    </button>
-                  </div>
-                ) : null}
-                <BlockHeading block={block} />
-                <span className="ml-auto" />
-                {editing ? (
-                  <>
-                    <div className="hidden items-center gap-2 sm:flex">
-                      {/* item size */}
-                      <div className="flex overflow-hidden rounded-full border border-[hsl(var(--border))] text-xs font-medium">
-                        {HOME_BLOCK_SIZES.map((size) => (
-                          <button
-                            key={size}
-                            type="button"
-                            aria-pressed={block.size === size}
-                            title={`Item size ${HOME_BLOCK_SIZE_LABEL[size]}`}
-                            className={cn(
-                              "px-2.5 py-1 transition",
-                              block.size === size
-                                ? "bg-[hsl(var(--primary))] text-white"
-                                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-                            )}
-                            onClick={() => patchBlock(block.id, { size })}
-                          >
-                            {HOME_BLOCK_SIZE_LABEL[size]}
-                          </button>
-                        ))}
-                      </div>
-                      {/* cards / row / list */}
-                      <div className="flex overflow-hidden rounded-full border border-[hsl(var(--border))] text-xs font-medium">
-                        {HOME_BLOCK_LAYOUTS.map((layout) => (
-                          <button
-                            key={layout}
-                            type="button"
-                            aria-pressed={block.layout === layout}
-                            className={cn(
-                              "px-3 py-1 transition",
-                              block.layout === layout
-                                ? "bg-[hsl(var(--primary))] text-white"
-                                : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-                            )}
-                            onClick={() => patchBlock(block.id, { layout })}
-                          >
-                            {HOME_BLOCK_LAYOUT_LABEL[layout]}
-                          </button>
-                        ))}
-                      </div>
-                      {block.layout === "row" ? null : (
-                        <select
-                          className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 text-xs"
-                          value={block.rows}
-                          aria-label="Number of rows"
-                          onChange={(e) =>
-                            patchBlock(block.id, {
-                              rows: Number(e.currentTarget.value),
-                            })
-                          }
-                        >
-                          {HOME_BLOCK_ROWS.map((n) => (
-                            <option key={n} value={n}>
-                              {n} {n === 1 ? "row" : "rows"}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                      <BlockOptionsMenu
-                        block={block}
-                        onPatch={(patch) => patchBlock(block.id, patch)}
-                      />
+        <ul className="min-w-0 max-w-full select-none space-y-12">
+          {blocks.map((block, i) => {
+            const label = homeBlockTitle(block);
+            return (
+              <li key={block.id} className="min-w-0 max-w-full space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {editing ? (
+                    <div className="flex items-center">
                       <button
                         type="button"
-                        className="flex h-7 w-7 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
-                        title="Remove block"
-                        aria-label="Remove block"
-                        onClick={() =>
-                          persist(blocks.filter((b) => b.id !== block.id))
-                        }
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:pointer-events-none disabled:opacity-30"
+                        disabled={i === 0}
+                        onClick={() => moveBlock(i, -1)}
+                        title="Move up"
+                        aria-label={`Move ${label} up`}
                       >
-                        <XIcon className="h-4 w-4" />
+                        <ChevronDownIcon className="h-4 w-4 rotate-180" />
+                      </button>
+                      <button
+                        type="button"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))] disabled:pointer-events-none disabled:opacity-30"
+                        disabled={i === blocks.length - 1}
+                        onClick={() => moveBlock(i, 1)}
+                        title="Move down"
+                        aria-label={`Move ${label} down`}
+                      >
+                        <ChevronDownIcon className="h-4 w-4" />
                       </button>
                     </div>
-                    <BlockEditSheet
-                      block={block}
-                      onPatch={(patch) => patchBlock(block.id, patch)}
-                      onRemove={() =>
-                        persist(blocks.filter((b) => b.id !== block.id))
-                      }
-                    />
-                  </>
+                  ) : null}
+                  <BlockHeading block={block} />
+                  <span className="ml-auto" />
+                  {editing ? (
+                    <>
+                      <div className="hidden items-center gap-2 sm:flex">
+                        {/* item size */}
+                        <div className="flex overflow-hidden rounded-full border border-[hsl(var(--border))] text-xs font-medium">
+                          {HOME_BLOCK_SIZES.map((size) => (
+                            <button
+                              key={size}
+                              type="button"
+                              aria-pressed={block.size === size}
+                              title={`Item size ${HOME_BLOCK_SIZE_LABEL[size]}`}
+                              className={cn(
+                                "px-2.5 py-1 transition",
+                                block.size === size
+                                  ? "bg-[hsl(var(--primary))] text-white"
+                                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                              )}
+                              onClick={() => patchBlock(block.id, { size })}
+                            >
+                              {HOME_BLOCK_SIZE_LABEL[size]}
+                            </button>
+                          ))}
+                        </div>
+                        {/* cards / row / list */}
+                        <div className="flex overflow-hidden rounded-full border border-[hsl(var(--border))] text-xs font-medium">
+                          {HOME_BLOCK_LAYOUTS.map((layout) => (
+                            <button
+                              key={layout}
+                              type="button"
+                              aria-pressed={block.layout === layout}
+                              className={cn(
+                                "px-3 py-1 transition",
+                                block.layout === layout
+                                  ? "bg-[hsl(var(--primary))] text-white"
+                                  : "text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
+                              )}
+                              onClick={() => patchBlock(block.id, { layout })}
+                            >
+                              {HOME_BLOCK_LAYOUT_LABEL[layout]}
+                            </button>
+                          ))}
+                        </div>
+                        {block.layout === "row" ? null : (
+                          <select
+                            className="rounded-full border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-2.5 py-1 text-xs"
+                            value={block.rows}
+                            aria-label="Number of rows"
+                            onChange={(e) =>
+                              patchBlock(block.id, {
+                                rows: Number(e.currentTarget.value),
+                              })
+                            }
+                          >
+                            {HOME_BLOCK_ROWS.map((n) => (
+                              <option key={n} value={n}>
+                                {n} {n === 1 ? "row" : "rows"}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <BlockOptionsMenu
+                          block={block}
+                          onPatch={(patch) => patchBlock(block.id, patch)}
+                        />
+                        <button
+                          type="button"
+                          className="flex h-7 w-7 items-center justify-center rounded-full text-[hsl(var(--muted-foreground))] transition hover:bg-[hsl(var(--muted))] hover:text-[hsl(var(--foreground))]"
+                          title="Remove block"
+                          aria-label="Remove block"
+                          onClick={() =>
+                            persist(blocks.filter((b) => b.id !== block.id))
+                          }
+                        >
+                          <XIcon className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <BlockEditSheet
+                        block={block}
+                        onPatch={(patch) => patchBlock(block.id, patch)}
+                        onRemove={() =>
+                          persist(blocks.filter((b) => b.id !== block.id))
+                        }
+                      />
+                    </>
+                  ) : null}
+                </div>
+                {block.type === "subscriptions" ||
+                (block.type === "tag" && block.title?.trim()) ? (
+                  <SubscriptionTagsSummary block={block} />
                 ) : null}
-              </div>
-              {block.type === "subscriptions" ||
-              (block.type === "tag" && block.title?.trim()) ? (
-                <SubscriptionTagsSummary block={block} />
-              ) : null}
-              <BlockBody block={block} />
-            </li>
-          );
-        })}
-      </ul>
-    </div>
+                <BlockBody block={block} />
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </FeedViewContext.Provider>
   );
 }
