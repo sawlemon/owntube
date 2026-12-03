@@ -170,8 +170,34 @@ export function InteractionButtons({
     );
   };
 
+  // Either-or verbs share one segmented pill; the glyphs read without labels.
+  const reaction = (id: "like" | "dislike") => {
+    const active = isVideoActionActive(id, actions.state);
+    return (
+      <button
+        type="button"
+        className={cn(
+          pillBase,
+          id === "like" ? "pl-3 pr-2.5" : "pl-2.5 pr-3",
+          pillTone(active),
+        )}
+        disabled={disabled}
+        aria-pressed={active}
+        aria-label={actions.labelFor(id)}
+        title={actions.labelFor(id)}
+        onClick={() => actions.runAction(id)}
+      >
+        <Glyph id={id} active={active} />
+      </button>
+    );
+  };
+
   return (
     <div className="flex flex-wrap items-center gap-2">
+      <div className="flex divide-x divide-[hsl(var(--border))] overflow-hidden rounded-full">
+        {reaction("like")}
+        {reaction("dislike")}
+      </div>
       {toggle("watched")}
       <div ref={saveMenuRef} className="relative">
         <button
@@ -251,8 +277,15 @@ export function InteractionButtons({
         thumbnailUrl={thumbnailUrl}
         surface="watch"
         alwaysVisible
-        // These are this row's own controls; reactions + Share live in the menu.
-        visibleActions={["watched", "save", "queue", "playlist"]}
+        // These are this row's own controls; Share lives in the menu.
+        visibleActions={[
+          "like",
+          "dislike",
+          "watched",
+          "save",
+          "queue",
+          "playlist",
+        ]}
         topItems={[
           {
             key: "share",

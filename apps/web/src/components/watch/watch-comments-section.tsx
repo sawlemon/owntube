@@ -121,9 +121,30 @@ function CommentRow({
   );
 }
 
+/**
+ * Below lg the watch page is one column, so comments sit between the video
+ * and Related. There they start collapsed and only load more on request;
+ * scroll-loading would keep pushing Related further down.
+ */
+function useSingleColumn(): boolean {
+  const [single, setSingle] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const update = () => setSingle(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return single;
+}
+
 export function WatchCommentsSection({ videoId }: WatchCommentsSectionProps) {
   const [sortBy, setSortBy] = useState<CommentSort>("top");
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const singleColumn = useSingleColumn();
+  const [expanded, setExpanded] = useState(false);
+  const collapsed = singleColumn && !expanded;
+  const autoLoad = !singleColumn;
 
   const query = trpc.video.comments.useInfiniteQuery(
     { videoId, sortBy },
@@ -142,7 +163,7 @@ export function WatchCommentsSection({ videoId }: WatchCommentsSectionProps) {
   const commentCount = firstPage?.commentCount;
 
   useEffect(() => {
-    if (!query.hasNextPage || disabled) return;
+    if (!autoLoad || !query.hasNextPage || disabled) return;
     const el = sentinelRef.current;
     if (!el) return;
     const obs = new IntersectionObserver(
@@ -155,12 +176,43 @@ export function WatchCommentsSection({ videoId }: WatchCommentsSectionProps) {
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [query, disabled]);
+  }, [query, disabled, autoLoad]);
 
   const onSortChange = (next: CommentSort) => {
     if (next === sortBy) return;
     setSortBy(next);
   };
+
+  const heading = `Comments${
+    typeof commentCount === "number" && commentCount > 0
+      ? ` · ${formatCompactCount(commentCount) ?? commentCount}`
+      : comments.length > 0
+        ? ` · ${comments.length}${query.hasNextPage ? "+" : ""}`
+        : ""
+  }`;
+
+  if (collapsed) {
+    return (
+      <section aria-labelledby="watch-comments-heading">
+        <button
+          type="button"
+          aria-expanded={false}
+          className="flex w-full items-center justify-between gap-3 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-3 text-left transition hover:bg-[hsl(var(--muted)_/_0.5)]"
+          onClick={() => setExpanded(true)}
+        >
+          <h2
+            id="watch-comments-heading"
+            className="m-0 text-base font-medium text-[hsl(var(--foreground))]"
+          >
+            {heading}
+          </h2>
+          <span className="text-sm text-[hsl(var(--muted-foreground))]">
+            Show
+          </span>
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section className="space-y-3" aria-labelledby="watch-comments-heading">
@@ -169,13 +221,18 @@ export function WatchCommentsSection({ videoId }: WatchCommentsSectionProps) {
           id="watch-comments-heading"
           className="text-lg font-medium text-[hsl(var(--foreground))]"
         >
-          Comments
-          {typeof commentCount === "number" && commentCount > 0
-            ? ` · ${formatCompactCount(commentCount) ?? commentCount}`
-            : comments.length > 0
-              ? ` · ${comments.length}${query.hasNextPage ? "+" : ""}`
-              : ""}
+          {heading}
         </h2>
+        {singleColumn ? (
+          <button
+            type="button"
+            aria-expanded
+            className="ml-auto text-sm text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]"
+            onClick={() => setExpanded(false)}
+          >
+            Hide
+          </button>
+        ) : null}
         <div
           className="flex gap-1 rounded-lg border border-[hsl(var(--border))] p-0.5"
           role="tablist"
@@ -248,7 +305,7 @@ export function WatchCommentsSection({ videoId }: WatchCommentsSectionProps) {
         </ul>
       ) : null}
 
-      {query.hasNextPage && !disabled ? (
+      {autoLoad && query.hasNextPage && !disabled ? (
         <div ref={sentinelRef} className="h-1 w-full shrink-0" aria-hidden />
       ) : null}
 
