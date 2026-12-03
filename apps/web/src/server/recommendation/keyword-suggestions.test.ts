@@ -42,6 +42,32 @@ describe("suggestKeywords", () => {
     expect(suggestKeywords(history, { now: NOW })).toEqual([]);
   });
 
+  it("drops a channel's stock credit but keeps names other channels use too", () => {
+    // Sun TV credits "Sun Pictures" on every film song; Anirudh is on them too,
+    // and on other channels' videos.
+    const history = [
+      ...[
+        "Jailer",
+        "Coolie",
+        "Leo",
+        "Vikram",
+        "Beast",
+        "Petta",
+        "Darbar",
+        "Kaithi",
+      ].map((film) =>
+        watched(`${film} song | Anirudh | Sun Pictures`, "Sun TV"),
+      ),
+      watched("Anirudh live concert", "Concerts India"),
+      watched("Anirudh interview", "Film Talk"),
+      watched("Best of Anirudh", "Music Mix"),
+    ];
+    const result = keywords(suggestKeywords(history, { now: NOW }));
+    expect(result).not.toContain("sun pictures");
+    expect(result).not.toContain("pictures");
+    expect(result).toContain("anirudh");
+  });
+
   it("leaves out keywords the user already has", () => {
     const history = ["A", "B", "C", "D"].map((ch) =>
       watched(`Steam Deck tips`, `Chan ${ch}`),

@@ -1,4 +1,7 @@
-import { STOPWORDS } from "@/server/recommendation/keyword-suggestions";
+import {
+  isChannelBoilerplate,
+  STOPWORDS,
+} from "@/server/recommendation/keyword-suggestions";
 
 /**
  * Turns the YouTube tags of watched videos into a short list of what the user
@@ -22,17 +25,6 @@ export type TagCount = { tag: string; videos: number; channels: number };
 export type CategoryCount = { category: string; videos: number };
 
 const HALF_LIFE_DAYS = 45;
-/** A channel needs this many watched videos before its repeated tags count as boilerplate. */
-const BOILERPLATE_MIN_VIDEOS = 3;
-/**
- * Share of a channel's videos a tag may appear on before it is that channel's
- * boilerplate. Lower for channels watched a lot: creators change their stock
- * tags over the years (Call Me Kevin's "kevin1811" is on 47 of 101), while a
- * game or topic they cover sits on a handful of videos.
- */
-function boilerplateShare(channelVideos: number): number {
-  return channelVideos >= 8 ? 0.25 : 0.5;
-}
 /** Categories that describe nothing (YouTube's catch-alls). */
 const VAGUE_CATEGORIES = new Set(["people & blogs", "entertainment"]);
 
@@ -66,11 +58,13 @@ export function countTags(
   videos: readonly VideoTags[],
   now: number,
 ): { tags: (TagCount & { weight: number })[]; categories: CategoryCount[] } {
-  // Per channel: how many of its watched videos carry each tag.
+  // Per channel: how many of its watched videos carry each tag; per tag: the
+  // channels using it.
   const perChannel = new Map<
     string,
     { videos: number; tags: Map<string, number> }
   >();
+  const tagChannels = new Map<string, Set<string>>();
   const cleaned = videos.map((v) => {
     const tags = new Set(
       v.tags
@@ -79,14 +73,21 @@ export function countTags(
     );
     const ch = perChannel.get(v.channelId) ?? { videos: 0, tags: new Map() };
     ch.videos += 1;
-    for (const t of tags) ch.tags.set(t, (ch.tags.get(t) ?? 0) + 1);
+    for (const t of tags) {
+      ch.tags.set(t, (ch.tags.get(t) ?? 0) + 1);
+      const users = tagChannels.get(t) ?? new Set();
+      users.add(v.channelId);
+      tagChannels.set(t, users);
+    }
     perChannel.set(v.channelId, ch);
     return { ...v, tags };
   });
   const isBoilerplate = (channelId: string, tag: string) => {
     const ch = perChannel.get(channelId);
-    if (!ch || ch.videos < BOILERPLATE_MIN_VIDEOS) return false;
-    return (ch.tags.get(tag) ?? 0) > boilerplateShare(ch.videos) * ch.videos;
+    const others = (tagChannels.get(tag)?.size ?? 1) - 1;
+    return ch
+      ? isChannelBoilerplate(ch.tags.get(tag) ?? 0, ch.videos, others)
+      : false;
   };
 
   const tagStats = new Map<

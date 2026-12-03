@@ -24,7 +24,7 @@ lyric lyrics hd 4k version edit edition minutes hours mins hour minute vlog chan
 season game games movie movies worst bad good better great funny funniest stupid crazy insane
 amazing ultimate epic everything nothing something someone everyone tried try trying test tested
 finally still much many lot big small little old young back need want know think see look watch
-watched play played playing pro terrible wrong show free tips tricks guide explained`.split(
+watched play played playing pro terrible wrong show free tips tricks guide explained gameplay commentary walkthrough weird`.split(
     /\s+/,
   ),
 );
@@ -37,6 +37,33 @@ const HALF_LIFE_DAYS = 45;
 const PHRASE_TAKES_OVER = 0.4;
 /** A phrase in at least this share of a word's videos keeps the word out. */
 const PHRASE_COVERS = 0.5;
+
+/** A channel needs this many watched videos before its repeated terms count as boilerplate. */
+const BOILERPLATE_MIN_VIDEOS = 3;
+
+/** Other channels using a term that make it a shared subject rather than one channel's wording. */
+const SHARED_BY_CHANNELS = 2;
+
+/**
+ * Whether a term on `withTerm` of a channel's `channelVideos` watched videos
+ * is that channel's stock wording (its name in credits, its stock tags) rather
+ * than a subject. Only a term the channel all but owns qualifies: "Sun
+ * Pictures" in Sun TV's film-song titles, but not "Anirudh", credited there
+ * too and used by `otherChannels` more. The bar is lower for channels watched
+ * a lot: creators change their stock wording over the years (Call Me Kevin's
+ * "kevin1811" tag is on 47 of 101), while a game or film they cover sits on a
+ * handful of videos.
+ */
+export function isChannelBoilerplate(
+  withTerm: number,
+  channelVideos: number,
+  otherChannels: number,
+): boolean {
+  if (otherChannels >= SHARED_BY_CHANNELS) return false;
+  if (channelVideos < BOILERPLATE_MIN_VIDEOS) return false;
+  const share = channelVideos >= 8 ? 0.25 : 0.5;
+  return withTerm > share * channelVideos;
+}
 
 export type WatchedTitle = {
   title: string;
@@ -85,16 +112,11 @@ export function suggestKeywords(
   const excluded = new Set(
     (opts.exclude ?? []).flatMap((k) => [k.toLowerCase().trim(), ...tokens(k)]),
   );
-  const stats = new Map<
-    string,
-    { weight: number; channels: Set<string>; videos: number }
-  >();
-  for (const item of watched) {
+  const perVideo = watched.map((item) => {
     const channel = item.channelName ?? "";
     const channelWords = new Set(tokens(channel));
     const words = tokens(item.title);
     const ageDays = Math.max(0, (opts.now - item.watchedAt) / 86_400);
-    const weight = 0.5 ** (ageDays / HALF_LIFE_DAYS);
     const grams = new Set<string>();
     for (let n = 1; n <= 3; n++) {
       for (let i = 0; i + n <= words.length; i++) {
@@ -103,7 +125,40 @@ export function suggestKeywords(
           grams.add(gram.join(" "));
       }
     }
+    return { channel, grams, weight: 0.5 ** (ageDays / HALF_LIFE_DAYS) };
+  });
+  // A channel's stock title words ("| Sun Pictures" on Sun TV's film songs)
+  // say who uploaded, not what it is about: they do not count for that channel.
+  const perChannel = new Map<
+    string,
+    { videos: number; grams: Map<string, number> }
+  >();
+  const gramChannels = new Map<string, Set<string>>();
+  for (const v of perVideo) {
+    const ch = perChannel.get(v.channel) ?? { videos: 0, grams: new Map() };
+    ch.videos += 1;
+    for (const g of v.grams) {
+      ch.grams.set(g, (ch.grams.get(g) ?? 0) + 1);
+      const users = gramChannels.get(g) ?? new Set();
+      users.add(v.channel);
+      gramChannels.set(g, users);
+    }
+    perChannel.set(v.channel, ch);
+  }
+  const stats = new Map<
+    string,
+    { weight: number; channels: Set<string>; videos: number }
+  >();
+  for (const { channel, grams, weight } of perVideo) {
+    const ch = perChannel.get(channel);
     for (const gram of grams) {
+      const others = (gramChannels.get(gram)?.size ?? 1) - 1;
+      if (
+        ch &&
+        isChannelBoilerplate(ch.grams.get(gram) ?? 0, ch.videos, others)
+      ) {
+        continue;
+      }
       const s = stats.get(gram) ?? {
         weight: 0,
         channels: new Set(),
