@@ -7,6 +7,13 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  clampTime,
+  FRAME_STEP_SECONDS,
+  nextKeyboardRate,
+  RATE_STEP,
+  seekPercentFromCode,
+} from "@/components/player/player-keyboard-keys";
 import type { PlayerAdapter } from "@/components/player/player-types";
 
 /**
@@ -27,7 +34,12 @@ const PAGE_KEYS = new Set([
   "m",
   "f",
   "c",
+  "t",
   "i",
+  "<",
+  ">",
+  ",",
+  ".",
 ]);
 
 /** Elements that use these keys themselves (typing, sliders, menus, tabs). */
@@ -80,6 +92,8 @@ export function usePlayerKeyboardShortcuts(opts: {
   /** Shift+P / Shift+N, as on YouTube: previous / next in the queue. */
   onPrevious?: () => void;
   onNext?: () => void;
+  /** C, as on YouTube: captions on/off. Unset when the video has none. */
+  onToggleCaptions?: () => void;
 }) {
   const {
     adapter,
@@ -105,11 +119,24 @@ export function usePlayerKeyboardShortcuts(opts: {
   onPreviousRef.current = opts.onPrevious;
   const onNextRef = useRef(opts.onNext);
   onNextRef.current = opts.onNext;
+  const onToggleCaptionsRef = useRef(opts.onToggleCaptions);
+  onToggleCaptionsRef.current = opts.onToggleCaptions;
   // The seek key being held (its auto-repeat took over), if any.
   const heldSeekKeyRef = useRef<string | null>(null);
 
   /** True while long-press 2× is active: hides chrome, shows a small ×2 hint. */
   const [hold2xUi, setHold2xUi] = useState(false);
+
+  /** The speed a Shift+. / Shift+, press just set, shown briefly over the video. */
+  const [rateBadge, setRateBadge] = useState<{
+    rate: number;
+    tick: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!rateBadge) return;
+    const t = window.setTimeout(() => setRateBadge(null), 900);
+    return () => window.clearTimeout(t);
+  }, [rateBadge]);
 
   const hold2xTimerRef = useRef<number | null>(null);
   const holding2xRef = useRef(false);
@@ -260,10 +287,12 @@ export function usePlayerKeyboardShortcuts(opts: {
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
+      const seekPercent = e.shiftKey ? null : seekPercentFromCode(e.code);
       const inPlayer =
         Boolean(shellRef.current?.contains(document.activeElement)) || fsActive;
       if (!inPlayer) {
-        if (!globalShortcuts || !PAGE_KEYS.has(key)) return;
+        if (!globalShortcuts || !(PAGE_KEYS.has(key) || seekPercent !== null))
+          return;
         const active = document.activeElement;
         // Space on the page only when nothing is focused (on a button it
         // presses the button); the rest unless a control owns the keys.
@@ -360,13 +389,49 @@ export function usePlayerKeyboardShortcuts(opts: {
       } else if (key === "f") {
         e.preventDefault();
         void toggleFs();
-      } else if (key === "c") {
+      } else if (key === "t") {
+        // YouTube's theater-mode key (cinema here).
         e.preventDefault();
         onToggleCinema();
+        ping();
+      } else if (key === "c") {
+        const toggle = onToggleCaptionsRef.current;
+        if (!toggle) return;
+        e.preventDefault();
+        toggle();
         ping();
       } else if (key === "i") {
         e.preventDefault();
         adapter.togglePictureInPicture();
+      } else if (seekPercent !== null) {
+        const d = adapter.duration;
+        if (!(Number.isFinite(d) && d > 0)) return;
+        e.preventDefault();
+        adapter.seek(clampTime((d * seekPercent) / 100, d));
+        ping();
+      } else if (key === "home") {
+        e.preventDefault();
+        adapter.seek(0);
+        ping();
+      } else if (key === "end" && adapter.duration > 0) {
+        e.preventDefault();
+        adapter.seek(Math.max(0, adapter.duration - 0.5));
+        ping();
+      } else if (e.key === ">" || e.key === "<") {
+        e.preventDefault();
+        // Not while a long-press holds ×2: its release restores the old speed.
+        if (hold2xLeaseRef.current > 0) return;
+        const rate = nextKeyboardRate(
+          adapter.playbackRate,
+          e.key === ">" ? RATE_STEP : -RATE_STEP,
+        );
+        adapter.setPlaybackRate(rate);
+        setRateBadge({ rate, tick: Date.now() });
+      } else if ((e.key === "," || e.key === ".") && adapter.paused) {
+        // Frame step, only while paused (YouTube does the same).
+        e.preventDefault();
+        const step = e.key === "," ? -FRAME_STEP_SECONDS : FRAME_STEP_SECONDS;
+        adapter.seek(clampTime(adapter.currentTime + step, adapter.duration));
       }
     };
     window.addEventListener("keydown", handler, true);
@@ -397,6 +462,7 @@ export function usePlayerKeyboardShortcuts(opts: {
 
   return {
     hold2xUi,
+    rateBadge,
     suppressNextClickRef,
     onSurfacePointerDown,
     onSurfacePointerUp,

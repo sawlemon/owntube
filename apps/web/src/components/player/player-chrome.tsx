@@ -267,6 +267,7 @@ export function PlayerChrome({
 
   const {
     hold2xUi,
+    rateBadge,
     suppressNextClickRef,
     onSurfacePointerDown,
     onSurfacePointerUp,
@@ -288,6 +289,10 @@ export function PlayerChrome({
     globalShortcuts: !miniMode && !shortsMode,
     onPrevious: showPrevNext ? playPrevious : undefined,
     onNext: showPrevNext && nextUp ? onPlayNext : undefined,
+    onToggleCaptions:
+      captions.kind === "tracks" && captions.items.length > 0
+        ? () => captions.setActive(captions.activeIndex === null ? 0 : null)
+        : undefined,
   });
 
   useEffect(() => {
@@ -632,6 +637,14 @@ export function PlayerChrome({
           aria-live="polite"
         >
           ×2
+        </div>
+      ) : rateBadge ? (
+        <div
+          key={rateBadge.tick}
+          className="pointer-events-none absolute left-1/2 top-3 z-40 -translate-x-1/2 rounded-md bg-black/45 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums tracking-tight text-white/90 shadow-sm ring-1 ring-white/10"
+          aria-live="polite"
+        >
+          {rateBadge.rate}×
         </div>
       ) : null}
 
