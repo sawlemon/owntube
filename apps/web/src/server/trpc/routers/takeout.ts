@@ -65,6 +65,26 @@ function parseChannelId(subtitles: unknown): string | null {
   return m?.[1] ?? null;
 }
 
+function parseChannelName(subtitles: unknown): string | null {
+  if (!Array.isArray(subtitles)) return null;
+  const name = (subtitles[0] as { name?: unknown } | undefined)?.name;
+  return typeof name === "string" && name.trim() ? name.trim() : null;
+}
+
+/** "Watched <title>" (or the French export's verb) → "<title>". */
+const WATCHED_PREFIX = /^(?:Watched|Vous avez regardé)\s+/;
+
+/**
+ * The video's title from a Takeout entry, or null when Takeout has none (a
+ * removed video is listed as "Watched https://www.youtube.com/watch?v=…").
+ */
+export function parseTakeoutTitle(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const title = raw.replace(WATCHED_PREFIX, "").trim();
+  if (!title || /youtube\.com\/watch|youtu\.be\//.test(title)) return null;
+  return title;
+}
+
 function stripHtml(text: string): string {
   return text
     .replaceAll("&nbsp;", " ")
@@ -146,13 +166,16 @@ function parseTakeoutDate(raw: string): number | null {
   return Math.floor(Date.UTC(year, month, day, hour, minute, second) / 1000);
 }
 
-function parseRowsFromTakeoutHtml(payload: string): Array<{
+type TakeoutHtmlRow = {
   videoId: string;
   channelId: string;
   startedAt: number;
-}> {
-  const rows: Array<{ videoId: string; channelId: string; startedAt: number }> =
-    [];
+  videoTitle: string | null;
+  channelName: string | null;
+};
+
+function parseRowsFromTakeoutHtml(payload: string): TakeoutHtmlRow[] {
+  const rows: TakeoutHtmlRow[] = [];
   const blockRe =
     /<div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">([\s\S]*?)<\/div>/g;
   for (const match of payload.matchAll(blockRe)) {
@@ -174,7 +197,14 @@ function parseRowsFromTakeoutHtml(payload: string): Array<{
     );
     const dateText = stripHtml(trailing);
     const startedAt = parseTakeoutDate(dateText) ?? nowUnix();
-    rows.push({ videoId, channelId, startedAt });
+    const channelName = stripHtml(links[1]?.[2] ?? "") || null;
+    rows.push({
+      videoId,
+      channelId,
+      startedAt,
+      videoTitle: parseTakeoutTitle(stripHtml(links[0]?.[2] ?? "")),
+      channelName,
+    });
   }
   return rows;
 }
@@ -283,6 +313,10 @@ export const takeoutRouter = router({
         completed: number;
         isDeleted: number;
         createdAt: number;
+        // The titles are what the recommender's taste profile and the keyword
+        // suggestions read; without them an import is only ids and channels.
+        videoTitle: string | null;
+        channelName: string | null;
       }> = [];
 
       const raw = input.payloadJson.trim();
@@ -303,6 +337,8 @@ export const takeoutRouter = router({
             completed: 1,
             isDeleted: 0,
             createdAt: item.startedAt,
+            videoTitle: item.videoTitle,
+            channelName: item.channelName,
           });
         }
       } else {
@@ -316,6 +352,7 @@ export const takeoutRouter = router({
         for (const item of parsed) {
           if (!item || typeof item !== "object") continue;
           const o = item as {
+            title?: unknown;
             titleUrl?: unknown;
             subtitles?: unknown;
             time?: unknown;
@@ -339,6 +376,8 @@ export const takeoutRouter = router({
             completed: 1,
             isDeleted: 0,
             createdAt: startedAt,
+            videoTitle: parseTakeoutTitle(o.title),
+            channelName: parseChannelName(o.subtitles),
           });
         }
       }
@@ -353,8 +392,20 @@ export const takeoutRouter = router({
             .run();
         }
         for (const r of latest) {
-          // A video already in the history (watched here) keeps its own row.
-          tx.insert(watchHistory).values(r).onConflictDoNothing().run();
+          // A video already in the history (watched here) keeps its own row;
+          // the import only fills in a title or channel name it lacks, so
+          // importing again repairs rows from an import that dropped them.
+          tx.insert(watchHistory)
+            .values(r)
+            .onConflictDoUpdate({
+              target: [watchHistory.userId, watchHistory.videoId],
+              targetWhere: sql`${watchHistory.isDeleted} = 0`,
+              set: {
+                videoTitle: sql`coalesce(${watchHistory.videoTitle}, excluded.video_title)`,
+                channelName: sql`coalesce(${watchHistory.channelName}, excluded.channel_name)`,
+              },
+            })
+            .run();
         }
       });
       clearRecommendationCachesForUser(ctx.userId);

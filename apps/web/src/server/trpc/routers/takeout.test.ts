@@ -2,8 +2,92 @@ import { describe, expect, it } from "vitest";
 import { users, watchHistory } from "@/server/db/schema";
 import { appRouter } from "@/server/trpc/root";
 import { createTestDb } from "@/test/db";
+import { parseTakeoutTitle } from "./takeout";
+
+describe("parseTakeoutTitle", () => {
+  it("drops Takeout's verb and keeps the title", () => {
+    expect(parseTakeoutTitle("Watched Runaway Truck Ramps Are Weird")).toBe(
+      "Runaway Truck Ramps Are Weird",
+    );
+    expect(parseTakeoutTitle("Vous avez regardé Une vidéo")).toBe("Une vidéo");
+  });
+
+  it("has no title for removed videos", () => {
+    expect(
+      parseTakeoutTitle("Watched https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    ).toBeNull();
+    expect(parseTakeoutTitle(undefined)).toBeNull();
+  });
+});
 
 describe("takeoutRouter", () => {
+  it("stores titles and channel names, and fills them in on a re-import", async () => {
+    const { db, sqlite } = createTestDb();
+    const ts = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "takeout-titles@example.com",
+        passwordHash: "x",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      .returning({ id: users.id })
+      .get();
+    // A row from an earlier import that dropped the title.
+    db.insert(watchHistory)
+      .values({
+        userId: user.id,
+        videoId: "jNQXAC9IVRw",
+        channelId: "UC4QobU6STFB0P71PMvOGN5A",
+        startedAt: ts,
+        durationWatched: 19,
+        completed: 1,
+        isDeleted: 0,
+        createdAt: ts,
+      })
+      .run();
+    const caller = appRouter.createCaller({ db, userId: user.id });
+    const payload = JSON.stringify([
+      {
+        title: "Watched Me at the zoo",
+        titleUrl: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        subtitles: [
+          {
+            name: "jawed",
+            url: "https://www.youtube.com/channel/UC4QobU6STFB0P71PMvOGN5A",
+          },
+        ],
+        time: "2024-01-02T10:00:00.000Z",
+      },
+      {
+        title: "Watched Never Gonna Give You Up",
+        titleUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        subtitles: [
+          {
+            name: "Rick Astley",
+            url: "https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw",
+          },
+        ],
+        time: "2024-01-03T10:00:00.000Z",
+      },
+    ]);
+    await caller.takeout.importHistory({
+      payloadJson: payload,
+      replaceExisting: false,
+    });
+    const rows = db.select().from(watchHistory).all();
+    const byId = new Map(rows.map((r) => [r.videoId, r]));
+    expect(byId.get("dQw4w9WgXcQ")?.videoTitle).toBe("Never Gonna Give You Up");
+    expect(byId.get("dQw4w9WgXcQ")?.channelName).toBe("Rick Astley");
+    // The existing row gains the title but keeps its own watch data.
+    expect(byId.get("jNQXAC9IVRw")?.videoTitle).toBe("Me at the zoo");
+    expect(byId.get("jNQXAC9IVRw")?.channelName).toBe("jawed");
+    expect(byId.get("jNQXAC9IVRw")?.startedAt).toBe(ts);
+    expect(byId.get("jNQXAC9IVRw")?.durationWatched).toBe(19);
+    sqlite.close();
+  });
+
   it("imports takeout watch-history entries", async () => {
     const { db, sqlite } = createTestDb();
     const ts = Math.floor(Date.now() / 1000);
