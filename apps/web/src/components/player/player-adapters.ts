@@ -56,7 +56,9 @@ export function useNativeAdapter(opts: {
 
   // The audible element is the companion <audio> when present (the <video> is
   // muted in split mode), otherwise the muxed <video> itself. Attach the peak
-  // limiter to it once the user has activated playback.
+  // limiter to it only once it plays faster than 1×, the only time it clips:
+  // wired, its sound depends on a Web Audio context the browser suspends when
+  // the tab is hidden, and at 1× it would gain nothing for that risk.
   //
   // Except on a <video> that casts itself: Web Audio output never follows the
   // element to an AirPlay receiver, and once wired an element can't be
@@ -64,15 +66,20 @@ export function useNativeAdapter(opts: {
   // while no receiver is known yet (one can show up later). The volume
   // attenuation fallback covers fast speeds instead. (The companion <audio>
   // of split playback doesn't cast either way, so it keeps the limiter.)
-  const ensureLimiter = useCallback(() => {
-    if (!activatedRef.current) return;
-    if (!limiterActiveRef.current) {
-      const a = audioRef.current;
-      if (!a && castSelfRef.current) return;
-      limiterActiveRef.current = attachPeakLimiter(a ?? videoRef.current);
-    }
-    if (limiterActiveRef.current) resumePeakLimiter();
-  }, [audioRef, videoRef]);
+  const ensureLimiter = useCallback(
+    (rate?: number) => {
+      if (!activatedRef.current) return;
+      if (!limiterActiveRef.current) {
+        const a = audioRef.current;
+        if (!a && castSelfRef.current) return;
+        const el = a ?? videoRef.current;
+        if ((rate ?? el?.playbackRate ?? 1) <= 1) return;
+        limiterActiveRef.current = attachPeakLimiter(el);
+      }
+      if (limiterActiveRef.current) resumePeakLimiter();
+    },
+    [audioRef, videoRef],
+  );
 
   const syncCompanionVolume = useCallback(
     (overrides?: { muted?: boolean; volumeUi?: number }) => {
@@ -434,7 +441,7 @@ export function useNativeAdapter(opts: {
       const v = videoRef.current;
       const a = audioRef.current;
       activatedRef.current = true;
-      ensureLimiter();
+      ensureLimiter(r);
       if (v && a) {
         const resumeAudio = !v.paused && !a.paused;
         if (resumeAudio) a.pause();

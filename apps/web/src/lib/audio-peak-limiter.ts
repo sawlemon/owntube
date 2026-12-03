@@ -18,6 +18,49 @@ let sharedCtx: AudioContext | null = null;
 
 /** Elements already wired into the graph (one source node per element, ever). */
 const wired = new WeakMap<HTMLMediaElement, DynamicsCompressorNode>();
+/** The same elements, iterable: whether any is playing decides auto-resume. */
+const wiredElements = new Set<HTMLMediaElement>();
+
+/**
+ * A wired element is silent whenever the context is not running, and browsers
+ * suspend or interrupt it on their own (Safari when the tab is hidden, another
+ * app takes audio, the Mac sleeps). Nothing used to bring it back, so a video
+ * played on without sound after a tab switch. Resume it while any wired element
+ * is playing: when the context changes state, when the page shows again, and on
+ * the next key or tap (the fallback where resuming needs a gesture).
+ */
+function resumeIfPlaying(): void {
+  const ctx = sharedCtx;
+  if (!ctx || ctx.state === "running" || ctx.state === "closed") return;
+  for (const el of wiredElements) {
+    if (!el.isConnected) {
+      wiredElements.delete(el);
+      continue;
+    }
+    if (!el.paused) {
+      void ctx.resume().catch(() => {});
+      return;
+    }
+  }
+}
+
+let watching = false;
+function watchForSuspension(ctx: AudioContext): void {
+  if (watching || typeof window === "undefined") return;
+  watching = true;
+  ctx.addEventListener("statechange", resumeIfPlaying);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") resumeIfPlaying();
+  });
+  window.addEventListener("pageshow", resumeIfPlaying);
+  window.addEventListener("focus", resumeIfPlaying);
+  for (const type of ["pointerdown", "keydown", "touchend"] as const) {
+    window.addEventListener(type, resumeIfPlaying, { capture: true });
+  }
+  // A wired element starting again (after a pause, a seek, a stall) also needs
+  // a running context: listen at the document, media events do not bubble.
+  document.addEventListener("playing", resumeIfPlaying, true);
+}
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -90,6 +133,8 @@ export function attachPeakLimiter(el: HTMLMediaElement | null): boolean {
     source.connect(limiter);
     limiter.connect(ctx.destination);
     wired.set(el, limiter);
+    wiredElements.add(el);
+    watchForSuspension(ctx);
     void ctx.resume();
     return true;
   } catch {
@@ -125,4 +170,6 @@ export function __resetPeakLimiterForTests(): void {
     /* ignore */
   }
   sharedCtx = null;
+  wiredElements.clear();
+  watching = false;
 }
