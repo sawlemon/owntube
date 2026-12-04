@@ -1,5 +1,7 @@
-import { count, eq, sql } from "drizzle-orm";
+import { asc, count, eq, sql } from "drizzle-orm";
+import { z } from "zod";
 import { playSessions } from "@/server/db/schema";
+import { computeInsights } from "@/server/play-sessions/insights";
 import {
   exportPlaySessions,
   playSessionInputSchema,
@@ -51,6 +53,34 @@ export const playSessionsRouter = router({
       firstMs: row?.firstMs ?? null,
     };
   }),
+
+  /** The whole play log as charts and figures, in the viewer's time zone. */
+  insights: protectedProcedure
+    .input(z.object({ timeZone: z.string().max(64) }))
+    .query(({ ctx, input }) => {
+      const rows = ctx.db
+        .select({
+          videoId: playSessions.videoId,
+          channelId: playSessions.channelId,
+          videoTitle: playSessions.videoTitle,
+          channelName: playSessions.channelName,
+          startedAtMs: playSessions.startedAtMs,
+          watchedSeconds: playSessions.watchedSeconds,
+          playWallSeconds: playSessions.playWallSeconds,
+          completed: playSessions.completed,
+          deviceClass: playSessions.deviceClass,
+          source: playSessions.source,
+          homeMode: playSessions.homeMode,
+        })
+        .from(playSessions)
+        .where(eq(playSessions.userId, ctx.userId))
+        .orderBy(asc(playSessions.startedAtMs))
+        .all();
+      return computeInsights(rows, {
+        timeZone: input.timeZone,
+        nowMs: Date.now(),
+      });
+    }),
 
   /** Every recorded sitting, for downloading and analysing elsewhere. */
   export: protectedProcedure.query(({ ctx }) =>

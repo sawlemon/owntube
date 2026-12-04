@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { trpc } from "@/trpc/react";
 
@@ -81,7 +82,13 @@ export function PlayLogPanel() {
           </p>
         ) : null}
       </div>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          href="/insights"
+          className="rounded-full bg-[hsl(var(--primary))] px-3 py-1.5 text-sm font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90"
+        >
+          See your watching
+        </Link>
         <button
           type="button"
           disabled={busy !== null || !s?.sessions}

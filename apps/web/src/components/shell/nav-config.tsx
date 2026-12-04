@@ -192,6 +192,24 @@ const AlgorithmIcon = (
   </svg>
 );
 
+const InsightsIcon = (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden
+  >
+    <title>Your watching</title>
+    <path d="M4 20h16" />
+    <rect x="5" y="12" width="3.2" height="5.5" rx="0.8" />
+    <rect x="10.4" y="6" width="3.2" height="11.5" rx="0.8" />
+    <rect x="15.8" y="9.5" width="3.2" height="8" rx="0.8" />
+  </svg>
+);
+
 const PlaylistsIcon = (
   <svg
     viewBox="0 0 24 24"
@@ -522,6 +540,7 @@ export const ACCOUNT_LINKS: { href: string; label: string; icon: ReactNode }[] =
   [
     { href: "/settings", label: "Settings", icon: SettingsIcon },
     { href: "/dashboard", label: "Algorithm", icon: AlgorithmIcon },
+    { href: "/insights", label: "Your watching", icon: InsightsIcon },
   ];
 
 /**
