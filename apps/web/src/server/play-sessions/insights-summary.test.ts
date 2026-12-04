@@ -9,6 +9,7 @@ import {
   insightsSummaryFor,
   parseSummaryAnswer,
   rangeInfo,
+  SYSTEM_PROMPT,
   summariseInsights,
 } from "@/server/play-sessions/insights-summary";
 
@@ -33,6 +34,7 @@ const play = (
   watchedSeconds: 600,
   playWallSeconds: 600,
   completed: 1,
+  reachedEnd: null,
   deviceClass: "phone",
   source: "home",
   homeMode: "comfort",
@@ -97,6 +99,42 @@ describe("buildSummaryPrompt", () => {
     expect(prompt).not.toMatch(
       /videoId|channelId|startedAtMs|watchedSeconds|playWallSeconds/,
     );
+  });
+
+  it("sends only the measured-since line when there are too few measured views", () => {
+    // 16 measured views: under the 20 needed.
+    const prompt = buildSummaryPrompt(insights(), "all time");
+    const section = prompt.split("How they watch:\n")[1] ?? "";
+    expect(section).toContain("Watch time measured since 2026-03-");
+    expect(section).toContain("16 views");
+    expect(section).toContain(
+      "Too few measured views to describe how they watch.",
+    );
+    expect(section).not.toMatch(
+      /median|finished|By device|By Home mode|min\b/i,
+    );
+    expect(prompt).not.toContain("hours of measured watch time");
+  });
+
+  it("describes how they watch from 20 measured views", () => {
+    const many: InsightRow[] = [];
+    for (let i = 0; i < 20; i++) {
+      many.push(play({ videoId: `v${i}`, startedAtMs: NOW - (i + 1) * DAY }));
+    }
+    const prompt = buildSummaryPrompt(
+      computeInsights(many, { timeZone: "UTC", nowMs: NOW }),
+      "all time",
+    );
+    const section = prompt.split("How they watch:\n")[1] ?? "";
+    expect(section).toContain("Watch time measured since 2026-02-28, 20 views");
+    expect(section).toContain("Median watched per view 10 min; finished 100%");
+    expect(section).toContain("By device: phone 20");
+    expect(section).not.toContain("Too few");
+    expect(prompt).toContain("hours of measured watch time");
+  });
+
+  it("tells the model not to draw conclusions from too few measured views", () => {
+    expect(SYSTEM_PROMPT).toContain("too few measured views");
   });
 
   it("names at most ten favourites and ten channels, and cleans titles", () => {

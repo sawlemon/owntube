@@ -137,9 +137,9 @@ function Panel({ tab, data }: { tab: TabId; data: Insights }) {
     case "depth":
       return data.depth.values ? (
         <DepthSection
-          n={data.depth.n}
-          values={data.depth.values}
+          depth={data.depth}
           watchedHours={data.totals.watchedHours}
+          timeZone={data.timeZone}
         />
       ) : (
         <div className="ot-surface-card space-y-1 p-6 text-center">

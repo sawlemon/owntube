@@ -17,6 +17,7 @@ const play = (
   watchedSeconds: null,
   playWallSeconds: null,
   completed: null,
+  reachedEnd: null,
   deviceClass: null,
   source: null,
   homeMode: null,
@@ -245,6 +246,8 @@ describe("computeInsights", () => {
     expect(out.totals.plays).toBe(4);
     expect(out.totals.watchedHours).toBe(0.7);
     expect(out.depth.n).toBe(2);
+    expect(out.depth.views).toBe(2);
+    expect(out.depth.measuredSinceMs).toBe(t0);
     const v = out.depth.values;
     expect(v?.medianWatchedMinutes).toBe(20);
     expect(v?.completionRate).toBe(0.5);
@@ -255,12 +258,110 @@ describe("computeInsights", () => {
     expect(v?.hourMinutes[12]).toBe(30);
   });
 
+  it("folds measured plays of one video under 30 minutes apart into one view", () => {
+    const t0 = UTC("2026-03-10T10:00:00");
+    const out = computeInsights(
+      [
+        // One viewing split in two, 14 s apart: time adds up, finished if either was.
+        play({
+          startedAtMs: t0,
+          watchedSeconds: 120,
+          playWallSeconds: 120,
+          completed: 0,
+          reachedEnd: 0,
+          deviceClass: "phone",
+          source: "home",
+          homeMode: "auto",
+        }),
+        play({
+          startedAtMs: t0 + 14_000,
+          watchedSeconds: 300,
+          playWallSeconds: 300,
+          completed: 0,
+          reachedEnd: 1,
+          deviceClass: "desktop",
+          source: "search",
+          homeMode: "off",
+        }),
+        // The same video a day later is a view of its own.
+        play({
+          startedAtMs: t0 + DAY,
+          watchedSeconds: 60,
+          playWallSeconds: 60,
+          completed: 0,
+          reachedEnd: 0,
+          deviceClass: "phone",
+          source: "home",
+          homeMode: "auto",
+        }),
+        // Another video at the same time is its own view.
+        play({
+          videoId: "vid-b",
+          startedAtMs: t0 + 5_000,
+          watchedSeconds: 600,
+          playWallSeconds: 600,
+          completed: 1,
+          deviceClass: "phone",
+          source: "home",
+          homeMode: "auto",
+        }),
+        // Not measured: it neither folds nor counts.
+        play({ startedAtMs: t0 + 60_000 }),
+      ],
+      { timeZone: "UTC", nowMs: NOW },
+    );
+    expect(out.depth.n).toBe(4);
+    expect(out.depth.views).toBe(3);
+    expect(out.depth.measuredSinceMs).toBe(t0);
+    const v = out.depth.values;
+    // Views: 7 min (finished), 1 min (not), 10 min (finished).
+    expect(v?.medianWatchedMinutes).toBe(7);
+    expect(v?.completionRate).toBe(0.667);
+    // Device, source and mode come from the first play of the view.
+    expect(v?.byDevice).toEqual([
+      { key: "phone", n: 3, medianMinutes: 7, completionRate: 0.667 },
+    ]);
+    expect(v?.bySource.map((d) => [d.key, d.n])).toEqual([["home", 3]]);
+    expect(v?.byHomeMode.map((d) => [d.key, d.n])).toEqual([["auto", 3]]);
+    expect(v?.hourMinutes[10]).toBe(18);
+    expect(out.totals.watchedHours).toBe(0.3);
+  });
+
+  it("reports the earliest measured play, not the earliest play", () => {
+    const t0 = UTC("2026-03-10T10:00:00");
+    const out = computeInsights(
+      [
+        play({ videoId: "old", startedAtMs: t0 - 5 * DAY }),
+        play({
+          videoId: "x",
+          startedAtMs: t0 + DAY,
+          watchedSeconds: 60,
+          playWallSeconds: 60,
+        }),
+        play({
+          videoId: "y",
+          startedAtMs: t0,
+          watchedSeconds: 60,
+          playWallSeconds: 60,
+        }),
+      ],
+      { timeZone: "UTC", nowMs: NOW },
+    );
+    expect(out.depth.measuredSinceMs).toBe(t0);
+    expect(out.depth.views).toBe(2);
+  });
+
   it("leaves depth empty when no row has data", () => {
     const out = computeInsights([play({ startedAtMs: NOW - DAY })], {
       timeZone: "UTC",
       nowMs: NOW,
     });
-    expect(out.depth).toEqual({ n: 0, values: null });
+    expect(out.depth).toEqual({
+      n: 0,
+      views: 0,
+      measuredSinceMs: null,
+      values: null,
+    });
     expect(out.totals.watchedHours).toBe(0);
   });
 

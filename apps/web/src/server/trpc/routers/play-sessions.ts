@@ -36,6 +36,7 @@ function insightsFor(
       watchedSeconds: playSessions.watchedSeconds,
       playWallSeconds: playSessions.playWallSeconds,
       completed: playSessions.completed,
+      reachedEnd: playSessions.reachedEnd,
       deviceClass: playSessions.deviceClass,
       source: playSessions.source,
       homeMode: playSessions.homeMode,

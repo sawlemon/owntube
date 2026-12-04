@@ -20,6 +20,22 @@ export function fmtDate(key: string, withYear = true): string {
   );
 }
 
+/** A moment as a calendar date where the viewer is: "5 Mar 2026" (UTC for an unknown zone). */
+export function fmtMoment(ms: number, timeZone: string): string {
+  const build = (tz: string) =>
+    new Date(ms).toLocaleDateString("en-GB", {
+      timeZone: tz,
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  try {
+    return build(timeZone);
+  } catch {
+    return build("UTC");
+  }
+}
+
 /** "2026-03-01" → "Mar"; January also carries the year. */
 export function monthLabel(key: string): string {
   const [y, m] = key.split("-").map(Number);

@@ -1,4 +1,9 @@
-import { looksLikeMusic, median } from "@/server/recommendation/favourites";
+import { DEPTH_MIN_VIEWS } from "@/lib/insights-depth";
+import {
+  looksLikeMusic,
+  median,
+  SITTING_GAP_MS,
+} from "@/server/recommendation/favourites";
 import { sittingsWithRepeats } from "@/server/recommendation/home-mode";
 
 /**
@@ -18,10 +23,13 @@ export type InsightRow = {
   watchedSeconds: number | null;
   playWallSeconds: number | null;
   completed: number | null;
+  reachedEnd: number | null;
   deviceClass: string | null;
   source: string | null;
   homeMode: string | null;
 };
+
+export { DEPTH_MIN_VIEWS };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FAVOURITES_MAX = 30;
@@ -63,6 +71,21 @@ export type BreakdownEntry = {
   medianMinutes: number;
   /** Null when none of these rows say whether the video was finished. */
   completionRate: number | null;
+};
+
+/**
+ * One view of a video with measured watch time: the measured plays of that
+ * video less than 30 minutes apart, folded into one. Time is summed; it was
+ * finished if any of its plays was; the rest is from its first play.
+ */
+type DepthView = {
+  startedAtMs: number;
+  watchedSeconds: number;
+  /** 1 finished, 0 not, null when no play of the view says. */
+  completed: number | null;
+  deviceClass: string | null;
+  source: string | null;
+  homeMode: string | null;
 };
 
 export type DepthValues = {
@@ -120,7 +143,16 @@ export type Insights = {
     repeatShare: number;
   }[];
   replaySpread: { label: string; videos: number }[];
-  depth: { n: number; values: DepthValues | null };
+  depth: {
+    /** Plays that carry measured watch time. */
+    n: number;
+    /** Those plays folded into views: the unit every depth figure counts. */
+    views: number;
+    /** Start of the earliest measured play; null when none. */
+    measuredSinceMs: number | null;
+    /** Counts are always there; read the averages only from DEPTH_MIN_VIEWS views. */
+    values: DepthValues | null;
+  };
 };
 
 const round = (v: number, places = 1) => {
@@ -196,18 +228,18 @@ function hasDepth(r: InsightRow): r is InsightRow & { watchedSeconds: number } {
   return r.watchedSeconds > 0 || (r.playWallSeconds ?? 0) > 0;
 }
 
-function completionOf(rows: readonly InsightRow[]): number | null {
+function completionOf(rows: readonly DepthView[]): number | null {
   const known = rows.filter((r) => r.completed !== null);
   if (known.length === 0) return null;
   return round(known.filter((r) => r.completed === 1).length / known.length, 3);
 }
 
 function breakdown(
-  rows: readonly (InsightRow & { watchedSeconds: number })[],
-  keyOf: (r: InsightRow) => string | null,
+  views: readonly DepthView[],
+  keyOf: (r: DepthView) => string | null,
 ): BreakdownEntry[] {
-  const groups = new Map<string, (InsightRow & { watchedSeconds: number })[]>();
-  for (const r of rows) {
+  const groups = new Map<string, DepthView[]>();
+  for (const r of views) {
     const key = keyOf(r);
     if (key === null || key === "") continue;
     const list = groups.get(key);
@@ -224,27 +256,68 @@ function breakdown(
     .sort((a, b) => b.n - a.n || a.key.localeCompare(b.key));
 }
 
+/** Measured plays (oldest first) folded into views, by the rule sittings use. */
+function depthViews(
+  measured: readonly (InsightRow & { watchedSeconds: number })[],
+): DepthView[] {
+  const open = new Map<string, { view: DepthView; lastMs: number }>();
+  const out: DepthView[] = [];
+  for (const r of measured) {
+    const finished =
+      r.completed === null && r.reachedEnd === null
+        ? null
+        : r.completed === 1 || r.reachedEnd === 1
+          ? 1
+          : 0;
+    const prev = open.get(r.videoId);
+    if (prev && r.startedAtMs - prev.lastMs <= SITTING_GAP_MS) {
+      prev.view.watchedSeconds += r.watchedSeconds;
+      if (finished !== null) {
+        prev.view.completed = Math.max(prev.view.completed ?? 0, finished);
+      }
+      prev.lastMs = r.startedAtMs;
+      continue;
+    }
+    const view: DepthView = {
+      startedAtMs: r.startedAtMs,
+      watchedSeconds: r.watchedSeconds,
+      completed: finished,
+      deviceClass: r.deviceClass,
+      source: r.source,
+      homeMode: r.homeMode,
+    };
+    open.set(r.videoId, { view, lastMs: r.startedAtMs });
+    out.push(view);
+  }
+  return out;
+}
+
 function depthOf(
   rows: readonly InsightRow[],
   hourOf: (ms: number) => number,
 ): Insights["depth"] {
   const withData = rows.filter(hasDepth);
-  if (withData.length === 0) return { n: 0, values: null };
+  if (withData.length === 0) {
+    return { n: 0, views: 0, measuredSinceMs: null, values: null };
+  }
+  const views = depthViews(withData);
   const hourMinutes = new Array<number>(24).fill(0);
-  for (const r of withData) {
-    const h = hourOf(r.startedAtMs);
-    hourMinutes[h] = (hourMinutes[h] ?? 0) + r.watchedSeconds / 60;
+  for (const v of views) {
+    const h = hourOf(v.startedAtMs);
+    hourMinutes[h] = (hourMinutes[h] ?? 0) + v.watchedSeconds / 60;
   }
   return {
     n: withData.length,
+    views: views.length,
+    measuredSinceMs: Math.min(...withData.map((r) => r.startedAtMs)),
     values: {
       medianWatchedMinutes: round(
-        median(withData.map((r) => r.watchedSeconds / 60)),
+        median(views.map((v) => v.watchedSeconds / 60)),
       ),
-      completionRate: completionOf(withData),
-      byDevice: breakdown(withData, (r) => r.deviceClass),
-      bySource: breakdown(withData, (r) => r.source),
-      byHomeMode: breakdown(withData, (r) => r.homeMode),
+      completionRate: completionOf(views),
+      byDevice: breakdown(views, (v) => v.deviceClass),
+      bySource: breakdown(views, (v) => v.source),
+      byHomeMode: breakdown(views, (v) => v.homeMode),
       hourMinutes: hourMinutes.map((m) => round(m)),
     },
   };

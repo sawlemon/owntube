@@ -2,6 +2,7 @@
 
 import { BarChart } from "@/components/insights/bar-chart";
 import {
+  fmtMoment,
   hourLabel,
   minutes,
   num,
@@ -17,10 +18,8 @@ import {
 } from "@/components/insights/palette";
 import { Section } from "@/components/insights/section";
 import { useTip } from "@/components/insights/tooltip";
-import type {
-  BreakdownEntry,
-  DepthValues,
-} from "@/server/play-sessions/insights";
+import { DEPTH_MIN_VIEWS } from "@/lib/insights-depth";
+import type { BreakdownEntry, Insights } from "@/server/play-sessions/insights";
 
 const quiet = "text-[hsl(var(--muted-foreground))]";
 
@@ -37,12 +36,15 @@ function Breakdown({
   rows,
   label = sentence,
   colourOf,
+  countsOnly,
 }: {
   id: string;
   title: string;
   rows: readonly BreakdownEntry[];
   label?: (key: string) => string;
   colourOf: (key: string) => string;
+  /** Too few views for averages: show only how many. */
+  countsOnly: boolean;
 }) {
   const tip = useTip();
   const total = rows.reduce((s, r) => s + r.n, 0);
@@ -54,9 +56,13 @@ function Breakdown({
             <th className="py-1 font-normal">
               <span className="sr-only">{title}</span>
             </th>
-            <th className="py-1 text-right font-normal">Plays</th>
-            <th className="py-1 text-right font-normal">Typical</th>
-            <th className="py-1 text-right font-normal">Finished</th>
+            <th className="py-1 text-right font-normal">Views</th>
+            {countsOnly ? null : (
+              <>
+                <th className="py-1 text-right font-normal">Typical</th>
+                <th className="py-1 text-right font-normal">Finished</th>
+              </>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -65,19 +71,32 @@ function Breakdown({
               key={r.key}
               {...tip.bind(`${id}:${r.key}`, {
                 title: label(r.key),
-                rows: [
-                  {
-                    label: "Plays measured",
-                    value: `${num(r.n)} (${pct(r.n / total)})`,
-                    colour: colourOf(r.key),
-                  },
-                  { label: "Typical time", value: minutes(r.medianMinutes) },
-                  {
-                    label: "Watched to the end",
-                    value:
-                      r.completionRate === null ? "–" : pct(r.completionRate),
-                  },
-                ],
+                rows: countsOnly
+                  ? [
+                      {
+                        label: "Views measured",
+                        value: num(r.n),
+                        colour: colourOf(r.key),
+                      },
+                    ]
+                  : [
+                      {
+                        label: "Views measured",
+                        value: `${num(r.n)} (${pct(r.n / total)})`,
+                        colour: colourOf(r.key),
+                      },
+                      {
+                        label: "Typical time",
+                        value: minutes(r.medianMinutes),
+                      },
+                      {
+                        label: "Finished",
+                        value:
+                          r.completionRate === null
+                            ? "–"
+                            : pct(r.completionRate),
+                      },
+                    ],
               })}
               className="border-t border-[hsl(var(--border))] tabular-nums data-[tip-active=true]:bg-[hsl(var(--accent))]"
             >
@@ -92,10 +111,16 @@ function Breakdown({
                 </span>
               </td>
               <td className="py-1.5 text-right">{num(r.n)}</td>
-              <td className="py-1.5 text-right">{minutes(r.medianMinutes)}</td>
-              <td className="py-1.5 text-right">
-                {r.completionRate === null ? "–" : pct(r.completionRate)}
-              </td>
+              {countsOnly ? null : (
+                <>
+                  <td className="py-1.5 text-right">
+                    {minutes(r.medianMinutes)}
+                  </td>
+                  <td className="py-1.5 text-right">
+                    {r.completionRate === null ? "–" : pct(r.completionRate)}
+                  </td>
+                </>
+              )}
             </tr>
           ))}
         </tbody>
@@ -141,42 +166,61 @@ function Figure({ label, children }: { label: string; children: string }) {
 }
 
 export function DepthSection({
-  n,
-  values,
+  depth,
   watchedHours,
+  timeZone,
 }: {
-  n: number;
-  values: DepthValues;
+  depth: Insights["depth"];
   watchedHours: number;
+  timeZone: string;
 }) {
+  const { values, views, measuredSinceMs } = depth;
+  if (!values) return null;
+  const enough = views >= DEPTH_MIN_VIEWS;
   // Sources are an open set: colour them in the order they are listed.
   const sourceOrder = values.bySource.map((r) => r.key);
   return (
     <div className="space-y-4">
-      <Section title="How much you watch">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Figure label="Hours watched">
-            {watchedHours.toLocaleString(undefined, {
-              maximumFractionDigits: 1,
-            })}
-          </Figure>
-          <Figure label="Typical time per play">
-            {minutes(values.medianWatchedMinutes)}
-          </Figure>
-          <Figure label="Watched to the end">
-            {values.completionRate === null ? "–" : pct(values.completionRate)}
-          </Figure>
-          <Figure label="Plays measured">{num(n)}</Figure>
-        </div>
-        <p className={`text-xs ${quiet}`}>
-          Based on {plural(n, "play")} where the time you actually watched was
-          measured.
+      {measuredSinceMs === null ? null : (
+        <p className={`text-sm ${quiet}`}>
+          Watch time is measured from {fmtMoment(measuredSinceMs, timeZone)}:{" "}
+          {plural(views, "view")} so far.
         </p>
-      </Section>
+      )}
 
-      <Section title="Minutes watched by hour">
-        <HourBars values={values.hourMinutes} />
-      </Section>
+      {enough ? (
+        <>
+          <Section title="How much you watch">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <Figure label="Hours watched">
+                {watchedHours.toLocaleString(undefined, {
+                  maximumFractionDigits: 1,
+                })}
+              </Figure>
+              <Figure label="Typical time per view">
+                {minutes(values.medianWatchedMinutes)}
+              </Figure>
+              <Figure label="Finished">
+                {values.completionRate === null
+                  ? "–"
+                  : pct(values.completionRate)}
+              </Figure>
+              <Figure label="Views measured">{num(views)}</Figure>
+            </div>
+          </Section>
+
+          <Section title="Minutes watched by hour">
+            <HourBars values={values.hourMinutes} />
+          </Section>
+        </>
+      ) : (
+        <div className="ot-surface-card space-y-1 p-6 text-center">
+          <p className="font-medium">
+            Still measuring — these figures appear after {DEPTH_MIN_VIEWS} views
+            ({num(views)} so far).
+          </p>
+        </div>
+      )}
 
       <div className="grid min-w-0 gap-4 lg:grid-cols-2">
         {values.byDevice.length > 0 ? (
@@ -186,6 +230,7 @@ export function DepthSection({
               title="Device"
               rows={values.byDevice}
               colourOf={deviceColour}
+              countsOnly={!enough}
             />
           </Section>
         ) : null}
@@ -196,6 +241,7 @@ export function DepthSection({
               title="Where you started it"
               rows={values.bySource}
               colourOf={(k) => categoricalColour(sourceOrder.indexOf(k))}
+              countsOnly={!enough}
             />
           </Section>
         ) : null}
@@ -207,6 +253,7 @@ export function DepthSection({
               rows={values.byHomeMode}
               label={(k) => MODES[k] ?? sentence(k)}
               colourOf={modeColour}
+              countsOnly={!enough}
             />
           </Section>
         ) : null}
