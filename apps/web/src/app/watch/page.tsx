@@ -348,6 +348,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                 nativeApp={isNativeAppUserAgent(h.get("user-agent"))}
                 nativePanel={nativePanel !== null}
                 channelName={detail.channelName}
+                channelId={detail.channelId}
                 videoId={detail.videoId}
                 payload={videoPayload}
                 captions={videoCaptions}

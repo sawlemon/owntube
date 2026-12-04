@@ -40,6 +40,7 @@ import {
   heightCapForDefaultQuality,
   readDefaultPlaybackQuality,
 } from "@/lib/default-playback-quality";
+import { markNextPlaySource } from "@/lib/play-source";
 import {
   readPlayerMediaPrefs,
   writePlayerVolumeOnly,
@@ -257,6 +258,7 @@ export function VideoPlayer({
   );
   const playNext = useCallback(
     (item: { href: string; title: string }) => {
+      markNextPlaySource("up_next");
       if (upNext !== undefined) router.push(item.href);
       else
         playFromQueue(item, { href: watchHref(videoId), title }, router.push);

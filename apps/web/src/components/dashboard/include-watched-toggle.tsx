@@ -41,9 +41,8 @@ export function IncludeWatchedToggle() {
           Include videos I've already watched
         </span>
         <span className="block text-sm text-[hsl(var(--muted-foreground))]">
-          Mix videos you finished before back into Recommended, about one in
-          four, mostly from the channels you watch most. Anything watched in the
-          last two days stays out.
+          Mix videos you finished before back into Recommended. Which ones, and
+          how often, is set just below.
         </span>
       </span>
     </label>

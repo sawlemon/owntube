@@ -3,6 +3,7 @@ import {
   index,
   integer,
   primaryKey,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -86,6 +87,92 @@ export const watchHistory = sqliteTable(
     uniqueIndex("watch_history_user_video_active_uidx")
       .on(t.userId, t.videoId)
       .where(sql`is_deleted = 0`),
+  ],
+);
+
+/**
+ * One row per sitting with a video, kept forever (watch_history keeps only the
+ * latest state per video). Live rows are written by the player's recorder
+ * (components/player/play-session-recorder.tsx) as cumulative totals; Takeout
+ * rows are each listed watch, with only the time known. Which play of a video
+ * a row is comes from ordering by startedAt, never stored.
+ */
+export const playSessions = sqliteTable(
+  "play_sessions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Client-made id of the sitting (or `takeout:<video>:<time>`), unique per user. */
+    sessionKey: text("session_key").notNull(),
+    /** "live" (recorded here) or "takeout" (imported, time only). */
+    origin: text("origin").notNull(),
+    videoId: text("video_id").notNull(),
+    channelId: text("channel_id").notNull(),
+    videoTitle: text("video_title"),
+    channelName: text("channel_name"),
+    isShort: integer("is_short").notNull().default(0),
+    isLive: integer("is_live").notNull().default(0),
+    /** Unix ms of the first frame played, and of the last report. */
+    startedAtMs: integer("started_at_ms").notNull(),
+    endedAtMs: integer("ended_at_ms").notNull(),
+    /** Minutes east of UTC on the device, so local time of day can be rebuilt. */
+    tzOffsetMinutes: integer("tz_offset_minutes"),
+    videoDurationSeconds: integer("video_duration_seconds"),
+    startPositionSeconds: real("start_position_seconds"),
+    endPositionSeconds: real("end_position_seconds"),
+    maxPositionSeconds: real("max_position_seconds"),
+    /** Media time actually played (seeks excluded), any speed. */
+    watchedSeconds: real("watched_seconds"),
+    /** Wall-clock time spent playing; with the tab visible; with it hidden. */
+    playWallSeconds: real("play_wall_seconds"),
+    visiblePlaySeconds: real("visible_play_seconds"),
+    backgroundPlaySeconds: real("background_play_seconds"),
+    /** Wall-clock time paused with the video still open. */
+    pausedSeconds: real("paused_seconds"),
+    /** Share of the video's distinct seconds played, 0–1, and those ranges. */
+    coverageRatio: real("coverage_ratio"),
+    segmentsJson: text("segments_json"),
+    /** Reached 97% of the length, and whether the player fired `ended`. */
+    completed: integer("completed"),
+    reachedEnd: integer("reached_end"),
+    seekCount: integer("seek_count"),
+    seekForwardSeconds: real("seek_forward_seconds"),
+    seekBackSeconds: real("seek_back_seconds"),
+    pauseCount: integer("pause_count"),
+    bufferCount: integer("buffer_count"),
+    bufferSeconds: real("buffer_seconds"),
+    rateChangeCount: integer("rate_change_count"),
+    maxPlaybackRate: real("max_playback_rate"),
+    mutedSeconds: real("muted_seconds"),
+    volume: real("volume"),
+    captionsSeconds: real("captions_seconds"),
+    fullscreenSeconds: real("fullscreen_seconds"),
+    pipSeconds: real("pip_seconds"),
+    miniPlayerSeconds: real("mini_player_seconds"),
+    /** Highest decoded height seen (e.g. 1080). */
+    maxVideoHeight: integer("max_video_height"),
+    /** Where the play was started from: a category and the app path (with query). */
+    source: text("source"),
+    sourcePath: text("source_path"),
+    /** "phone" | "tablet" | "desktop", OS family, viewport, installed app. */
+    deviceClass: text("device_class"),
+    os: text("os"),
+    viewportWidth: integer("viewport_width"),
+    viewportHeight: integer("viewport_height"),
+    standalone: integer("standalone"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("play_sessions_user_key_uidx").on(t.userId, t.sessionKey),
+    index("play_sessions_user_video_idx").on(
+      t.userId,
+      t.videoId,
+      t.startedAtMs,
+    ),
+    index("play_sessions_user_started_idx").on(t.userId, t.startedAtMs),
   ],
 );
 

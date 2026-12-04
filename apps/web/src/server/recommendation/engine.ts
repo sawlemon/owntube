@@ -26,6 +26,10 @@ import {
 } from "@/server/recommendation/deterministic-jitter";
 import { maximalMarginalRelevance } from "@/server/recommendation/diversity";
 import {
+  FAVOURITE_EVERY,
+  loadFavouriteRewatches,
+} from "@/server/recommendation/favourites";
+import {
   createPoolInvalidation,
   settlePoolBuild,
 } from "@/server/recommendation/pool-invalidation";
@@ -94,9 +98,15 @@ function recommendationPoolCacheKey(
   excludeSubscribed: boolean,
   personalizedOnly: boolean,
   includeWatched: boolean,
+  smartFavourites: boolean,
 ): string {
   const region = opts.region ?? "US";
-  return `${userId}|${region}|${opts.pageSize}|${excludeSubscribed ? "nosubs" : "subs"}|${personalizedOnly ? "ponly" : "blend"}|${includeWatched ? "rewatch" : "unseen"}`;
+  const watched = includeWatched
+    ? smartFavourites
+      ? "favourites"
+      : "rewatch"
+    : "unseen";
+  return `${userId}|${region}|${opts.pageSize}|${excludeSubscribed ? "nosubs" : "subs"}|${personalizedOnly ? "ponly" : "blend"}|${watched}`;
 }
 
 function diversifiedRowToVideo(row: ScoredVideo): UnifiedVideo {
@@ -393,12 +403,15 @@ async function ensureRecommendationPool(
   const excludeSubscribed = flagSettings.excludeSubscribedFromRecommendations;
   const personalizedOnly = flagSettings.personalizedFeedOnly;
   const includeWatched = flagSettings.includeWatchedInRecommendations;
+  // Smart favourites refine rewatches; off brings back the earlier mix.
+  const favourites = includeWatched && flagSettings.smartFavourites;
   const cacheKey = recommendationPoolCacheKey(
     userId,
     opts,
     excludeSubscribed,
     personalizedOnly,
     includeWatched,
+    favourites,
   );
   const now = Date.now();
   const cached = recommendationPoolCache.get(cacheKey);
@@ -418,8 +431,10 @@ async function ensureRecommendationPool(
   const stillCurrent = recommendationPoolInvalidation.snapshot(userId);
   const task = (async (): Promise<RecommendationPoolCacheEntry> => {
     const nowSec = Math.floor(Date.now() / 1000);
-    // With rewatches on, only videos watched in the last couple of days stay
-    // out; older ones may come back, from the candidates or from history.
+    // With the earlier rewatch mix, only videos watched in the last couple of
+    // days stay out; older ones may come back, from the candidates or from
+    // history. With favourites (or no rewatches) every watched video stays out
+    // of the fresh picks: favourites return only through their own slots.
     const watchedRows = db
       .select({ videoId: watchHistory.videoId })
       .from(watchHistory)
@@ -427,7 +442,7 @@ async function ensureRecommendationPool(
         and(
           eq(watchHistory.userId, userId),
           eq(watchHistory.isDeleted, 0),
-          includeWatched
+          includeWatched && !favourites
             ? gte(watchHistory.startedAt, nowSec - REWATCH_MIN_GAP_SECONDS)
             : undefined,
         ),
@@ -686,23 +701,35 @@ async function ensureRecommendationPool(
     /** Larger pool so pagination lasts longer before hasMore ends. */
     const poolSize = Math.min(360, scored.length);
     const fresh = maximalMarginalRelevance(scored.slice(0, poolSize), poolSize);
-    const diversified = includeWatched
-      ? interleaveRewatches(
+    const rewatchOpts = {
+      nowSec,
+      excludeVideoIds: new Set([
+        ...signals.dislikedVideoIds,
+        ...getCollectedVideoIds(db, userId),
+        ...ignoredVideoIds,
+      ]),
+      blockedChannelIds: blockedRecommendationChannels,
+    };
+    const diversified = favourites
+      ? // One slot in ten, and none past the fresh picks.
+        interleaveRewatches(
           fresh,
           enrichVideosWithStoredChannelAvatars(
             db,
-            loadRewatchCandidates(db, userId, {
-              nowSec,
-              excludeVideoIds: new Set([
-                ...signals.dislikedVideoIds,
-                ...getCollectedVideoIds(db, userId),
-                ...ignoredVideoIds,
-              ]),
-              blockedChannelIds: blockedRecommendationChannels,
-            }),
+            loadFavouriteRewatches(db, userId, rewatchOpts),
           ),
+          FAVOURITE_EVERY,
+          { appendLeftovers: false },
         )
-      : fresh;
+      : includeWatched
+        ? interleaveRewatches(
+            fresh,
+            enrichVideosWithStoredChannelAvatars(
+              db,
+              loadRewatchCandidates(db, userId, rewatchOpts),
+            ),
+          )
+        : fresh;
 
     if (recommendationDebugEnabled()) {
       const sourceKind = (s?: string): string => {

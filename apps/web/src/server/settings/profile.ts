@@ -184,6 +184,13 @@ export const appSettingsSchema = z.object({
    */
   includeWatchedInRecommendations: z.boolean().default(false),
   /**
+   * With rewatches on: offer only videos you have come back to before, each
+   * when it is due by your own rhythm, one slot in ten
+   * (recommendation/favourites.ts). Off: the earlier rewatch mix (any finished
+   * video from channels watched most, one slot in four).
+   */
+  smartFavourites: z.boolean().default(true),
+  /**
    * Caption language a video starts on when captions are on: "original" (the
    * video's own language) or a BCP-47 tag, falling back to the original when
    * a video lacks it. See lib/caption-default.ts.
@@ -346,6 +353,7 @@ const defaultSettings: AppSettings = {
   excludeSubscribedFromRecommendations: true,
   personalizedFeedOnly: true,
   includeWatchedInRecommendations: false,
+  smartFavourites: true,
   sponsorBlockEnabled: true,
   sponsorBlockAutoSkip: true,
   sponsorBlockCategories: DEFAULT_SPONSORBLOCK_CATEGORIES,

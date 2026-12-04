@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { users, watchHistory } from "@/server/db/schema";
+import { playSessions, users, watchHistory } from "@/server/db/schema";
 import { appRouter } from "@/server/trpc/root";
 import { createTestDb } from "@/test/db";
 import { parseTakeoutTitle } from "./takeout";
@@ -176,6 +176,16 @@ describe("takeoutRouter", () => {
     const zoo = rows.find((r) => r.videoId === "jNQXAC9IVRw");
     expect(zoo?.startedAt).toBe(ts);
     expect(zoo?.durationWatched).toBe(19);
+    // Every listed watch is kept as a play session, rewatches included, and
+    // importing the same file again adds none.
+    expect(res.plays).toBe(3);
+    const again = await caller.takeout.importHistory({
+      payloadJson: payload,
+      replaceExisting: false,
+    });
+    expect(again.plays).toBe(0);
+    const plays = db.select().from(playSessions).all();
+    expect(plays.filter((p) => p.videoId === "dQw4w9WgXcQ")).toHaveLength(2);
     sqlite.close();
   });
 

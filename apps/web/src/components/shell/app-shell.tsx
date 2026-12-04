@@ -2,8 +2,9 @@
 
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { useCallback, useState } from "react";
+import { Suspense, useCallback, useState } from "react";
 import { PlayerHost } from "@/components/player/player-host";
+import { NavigationTrail } from "@/components/shell/navigation-trail";
 import { ShellBottomNav } from "@/components/shell/shell-bottom-nav";
 import {
   ShellDrawer,
@@ -88,6 +89,9 @@ export function AppShell({
 
   return (
     <div className="ot-app-shell flex h-[100dvh] w-full flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+      <Suspense fallback={null}>
+        <NavigationTrail />
+      </Suspense>
       {bare ? null : (
         <ShellTopbar
           onOpenMenu={onMenu}

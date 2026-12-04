@@ -40,6 +40,7 @@ const settingsPatchSchema = z.object({
   excludeSubscribedFromRecommendations: z.boolean().optional(),
   personalizedFeedOnly: z.boolean().optional(),
   includeWatchedInRecommendations: z.boolean().optional(),
+  smartFavourites: z.boolean().optional(),
   defaultCinemaMode: z.boolean().optional(),
   includeMemosInFeeds: z.boolean().optional(),
   showMemosInPlaylists: z.boolean().optional(),

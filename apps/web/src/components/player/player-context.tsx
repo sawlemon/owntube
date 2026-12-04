@@ -17,6 +17,8 @@ import type { VideoPlayerProps } from "@/components/player/video-player";
 export type ActivePlayer = {
   isAuthed: boolean;
   props: VideoPlayerProps;
+  /** Channel details the play-session recorder stores with each sitting. */
+  recording?: { channelId?: string; channelName?: string };
 };
 
 type PlayerContextValue = {
@@ -52,6 +54,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (prev && prev.props.videoId === next.props.videoId) {
         return {
           isAuthed: next.isAuthed,
+          recording: next.recording ?? prev.recording,
           props: {
             ...next.props,
             payload: prev.props.payload,

@@ -5,7 +5,8 @@ import {
   normalizeYoutubeChannelId,
 } from "@/lib/youtube-channel-id";
 import type { AppDb } from "@/server/db/client";
-import { subscriptions, watchHistory } from "@/server/db/schema";
+import { playSessions, subscriptions, watchHistory } from "@/server/db/schema";
+import { importTakeoutPlays } from "@/server/play-sessions/store";
 import { clearRecommendationCachesForUser } from "@/server/recommendation/engine";
 import { protectedProcedure, router } from "@/server/trpc/init";
 
@@ -385,12 +386,24 @@ export const takeoutRouter = router({
       // One active row per (user, video), as in migration 0009: Takeout lists
       // every rewatch, so keep each video's latest watch.
       const latest = latestWatchPerVideo(rows);
+      let plays = 0;
       ctx.db.transaction((tx) => {
         if (input.replaceExisting) {
           tx.delete(watchHistory)
             .where(eq(watchHistory.userId, ctx.userId))
             .run();
+          // Only the imported sittings: plays recorded here are not in the file.
+          tx.delete(playSessions)
+            .where(
+              and(
+                eq(playSessions.userId, ctx.userId),
+                eq(playSessions.origin, "takeout"),
+              ),
+            )
+            .run();
         }
+        // Every listed watch, rewatches included, for replay counts and gaps.
+        plays = importTakeoutPlays(tx, ctx.userId, rows);
         for (const r of latest) {
           // A video already in the history (watched here) keeps its own row;
           // the import only fills in a title or channel name it lacks, so
@@ -410,7 +423,7 @@ export const takeoutRouter = router({
       });
       clearRecommendationCachesForUser(ctx.userId);
 
-      return { imported: latest.length };
+      return { imported: latest.length, plays };
     }),
   importSubscriptions: protectedProcedure
     .input(takeoutSubscriptionsInputSchema)

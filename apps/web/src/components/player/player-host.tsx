@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { PlaySessionRecorder } from "@/components/player/play-session-recorder";
 import { usePlayerContext } from "@/components/player/player-context";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import {
@@ -556,6 +557,20 @@ export function PlayerHost() {
             )
       }
     >
+      {/* Beside the one persistent player, so a sitting carries on in the mini
+          player; keyed by video so each video gets its own sittings. */}
+      {active.isAuthed ? (
+        <PlaySessionRecorder
+          key={active.props.videoId}
+          videoId={active.props.videoId}
+          videoTitle={active.props.title}
+          channelId={active.recording?.channelId}
+          channelName={active.recording?.channelName}
+          durationSeconds={active.props.durationSeconds}
+          isLive={active.props.isLive}
+          mini={mode === "mini"}
+        />
+      ) : null}
       <div
         className={
           mode === "mini"

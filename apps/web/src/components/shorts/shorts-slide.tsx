@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { PlaySessionRecorder } from "@/components/player/play-session-recorder";
 import { VideoPlayer } from "@/components/player/video-player";
 import { WatchTracker } from "@/components/player/watch-tracker";
 import { ShortsVerticalActions } from "@/components/shorts/shorts-vertical-actions";
@@ -240,6 +241,16 @@ export function ShortsSlide({
           durationSeconds={detailQuery.data.durationSeconds}
           isShort
           onWatched={onWatched}
+        />
+      ) : null}
+      {active && signedIn && detailQuery.data ? (
+        <PlaySessionRecorder
+          videoId={video.videoId}
+          channelId={video.channelId ?? detailQuery.data.channelId}
+          videoTitle={video.title ?? detailQuery.data.title}
+          channelName={video.channelName ?? detailQuery.data.channelName}
+          durationSeconds={detailQuery.data.durationSeconds}
+          isShort
         />
       ) : null}
     </section>

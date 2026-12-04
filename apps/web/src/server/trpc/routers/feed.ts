@@ -17,6 +17,7 @@ import {
   clearRecommendationCachesForUser,
   getPersonalizedFeedVideos,
 } from "@/server/recommendation/engine";
+import { spaceFavourites } from "@/server/recommendation/favourites";
 import { feedRotation } from "@/server/recommendation/feed-rotation";
 import { advancePoolEpoch } from "@/server/recommendation/pool-epoch";
 import { settlePoolBuild } from "@/server/recommendation/pool-invalidation";
@@ -294,11 +295,17 @@ function homeStreamCacheKey(
   region: string,
   settings: Pick<
     ReturnType<typeof getUserSettings>,
-    "personalizedFeedOnly" | "includeWatchedInRecommendations"
+    | "personalizedFeedOnly"
+    | "includeWatchedInRecommendations"
+    | "smartFavourites"
   >,
 ): string {
   // The rewatch suffix only when on, so existing rows stay valid.
-  const rewatch = settings.includeWatchedInRecommendations ? ":rw" : "";
+  const rewatch = settings.includeWatchedInRecommendations
+    ? settings.smartFavourites
+      ? ":fav"
+      : ":rw"
+    : "";
   return `home-feed:v1:${userId}:${region}:${settings.personalizedFeedOnly ? 1 : 0}${rewatch}`;
 }
 
@@ -505,10 +512,21 @@ export const feedRouter = router({
           });
         }
         // An empty stream (cold SSR miss) must not fix an empty order.
-        const stream =
+        const rotated =
           view && ranked.length > 0
             ? feedRotation.order(ctx.userId, view, ranked)
             : ranked;
+        // Rotation moves shown picks back, which can bunch favourites; put
+        // them back at one slot in ten on what is actually shown.
+        const userSettings = getUserSettings(ctx.db, ctx.userId);
+        const stream =
+          userSettings.includeWatchedInRecommendations &&
+          userSettings.smartFavourites
+            ? spaceFavourites(
+                rotated,
+                (v) => v.recommendationReason?.kind === "rewatch",
+              )
+            : rotated;
         const { videos, hasMore } = sliceHomeFeedStream(stream, skip, pageSize);
         if (view && videos.length > 0) {
           feedRotation.markShown(

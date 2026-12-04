@@ -3,6 +3,8 @@ import { redirect } from "next/navigation";
 import { ExcludeSubscribedToggle } from "@/components/dashboard/exclude-subscribed-toggle";
 import { IncludeWatchedToggle } from "@/components/dashboard/include-watched-toggle";
 import { PersonalizedFeedOnlyToggle } from "@/components/dashboard/personalized-feed-only-toggle";
+import { PlayLogPanel } from "@/components/dashboard/play-log-panel";
+import { SmartFavouritesToggle } from "@/components/dashboard/smart-favourites-toggle";
 import { PageHeader } from "@/components/layout/page-header";
 import { watchHref } from "@/lib/yt-routes";
 import { auth } from "@/server/auth";
@@ -128,6 +130,7 @@ export default async function DashboardPage() {
         <ExcludeSubscribedToggle />
         <PersonalizedFeedOnlyToggle />
         <IncludeWatchedToggle />
+        <SmartFavouritesToggle />
         <p className="text-sm text-[hsl(var(--muted-foreground))]">
           Recommendations are a discovery surface: videos already in your
           history (unless rewatches are on), queue, saved list, or playlists
@@ -135,6 +138,7 @@ export default async function DashboardPage() {
           or filing a video into a playlist teaches the recommender to surface
           more like it from channels you don't yet follow.
         </p>
+        <PlayLogPanel />
       </section>
 
       <section className="space-y-4">

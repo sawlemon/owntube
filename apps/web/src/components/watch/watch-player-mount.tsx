@@ -16,8 +16,10 @@ type WatchPlayerMountProps = VideoPlayerProps & {
    * no player area at all, only the video reported to the app.
    */
   nativePanel?: boolean;
-  /** For the native player's Now Playing info. */
+  /** For the native player's Now Playing info, and play sessions. */
   channelName?: string;
+  /** Stored with each play session. */
+  channelId?: string;
 };
 
 /**
@@ -128,7 +130,8 @@ export function WatchPlayerMount({
 
 function WebPlayerMount({
   isAuthed,
-  channelName: _channelName,
+  channelName,
+  channelId,
   nativePanel: _nativePanel,
   ...playerProps
 }: Omit<WatchPlayerMountProps, "nativeApp">) {
@@ -145,6 +148,7 @@ function WebPlayerMount({
     setActive({
       isAuthed,
       props: { ...propsRef.current, cinema: cinema ?? null },
+      recording: { channelId, channelName },
     });
   }, [setActive, isAuthed, cinema, playerProps.videoId]);
 

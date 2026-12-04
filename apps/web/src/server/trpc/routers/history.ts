@@ -6,6 +6,7 @@ import { readChannelMetaByIds } from "@/server/channel-meta/store";
 import type { AppDb } from "@/server/db/client";
 import { watchHistory } from "@/server/db/schema";
 import { fireHooks } from "@/server/hooks/run-hooks";
+import { deletePlaySessionsForVideo } from "@/server/play-sessions/store";
 import { removeWatchedFromQueue } from "@/server/queue/remove-watched";
 import { clearRecommendationCachesForUser } from "@/server/recommendation/engine";
 import { loadWatchedVideoIdsForRecommendations } from "@/server/recommendation/watched-videos";
@@ -350,7 +351,7 @@ export const historyRouter = router({
   softDelete: protectedProcedure
     .input(z.object({ id: z.number().int().positive() }))
     .mutation(({ ctx, input }) => {
-      ctx.db
+      const removed = ctx.db
         .update(watchHistory)
         .set({ isDeleted: 1 })
         .where(
@@ -359,7 +360,11 @@ export const historyRouter = router({
             eq(watchHistory.userId, ctx.userId),
           ),
         )
-        .run();
+        .returning({ videoId: watchHistory.videoId })
+        .get();
+      // Removing a video from history removes its recorded sittings too.
+      if (removed)
+        deletePlaySessionsForVideo(ctx.db, ctx.userId, removed.videoId);
       return { ok: true };
     }),
 });

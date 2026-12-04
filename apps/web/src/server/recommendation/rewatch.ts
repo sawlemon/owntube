@@ -111,12 +111,15 @@ export function loadRewatchCandidates(
 
 /**
  * Puts one rewatch after every `every - 1` fresh picks. Fresh picks keep their
- * order; a video in both lists stays where the fresh ranking put it.
+ * order; a video in both lists stays where the fresh ranking put it. Leftover
+ * rewatches go at the end unless `appendLeftovers` is off (favourites keep
+ * their share that way, see favourites.ts).
  */
 export function interleaveRewatches<T extends { videoId: string }>(
   fresh: readonly T[],
   rewatches: readonly T[],
   every = REWATCH_EVERY,
+  { appendLeftovers = true }: { appendLeftovers?: boolean } = {},
 ): T[] {
   const freshIds = new Set(fresh.map((v) => v.videoId));
   const queue = rewatches.filter((v) => !freshIds.has(v.videoId));
@@ -128,6 +131,6 @@ export function interleaveRewatches<T extends { videoId: string }>(
       out.push(queue[r++]);
     }
   }
-  while (r < queue.length) out.push(queue[r++]);
+  if (appendLeftovers) while (r < queue.length) out.push(queue[r++]);
   return out;
 }
