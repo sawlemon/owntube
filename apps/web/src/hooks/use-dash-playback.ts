@@ -12,8 +12,9 @@ import {
   registerStatsSource,
 } from "@/components/player/player-stats";
 import { languageFirstAudioMenuLabel } from "@/lib/audio-track-label";
+import { dashQualityCapKbps } from "@/lib/dash-quality-cap";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
-import { qualityLabel, qualityLabelHeight, tallest } from "@/lib/quality-label";
+import { qualityLabel, tallest } from "@/lib/quality-label";
 
 type IsTypeSupported = { isTypeSupported?(type: string): boolean };
 
@@ -172,7 +173,6 @@ export function useDashPlayback(
     let cancelled = false;
     let player: MediaPlayerClass | null = null;
     let unregisterStats = () => {};
-    let portalObserver: ResizeObserver | null = null;
     let onFullscreenChange: (() => void) | null = null;
 
     // Fresh source: reset the UI-facing quality state; repopulated once the
@@ -220,17 +220,11 @@ export function useDashPlayback(
           // it aborts and restarts the segment from scratch, which is the
           // visible stutter, though the gateway was about to deliver it.
           fragmentRequestTimeout: 35_000,
-          // ABR is portal-capped via maxBitrate (see portalCapKbps below), not
-          // limitBitrateByPortal: the built-in limit allows only rungs that FIT
-          // the portal (360p in a 633px player — visibly soft); the cap below
-          // allows the smallest rung that COVERS it (YouTube's behavior).
           abr: {
-            // The portal cap can only be computed once representations exist
-            // (streamInitialized). Until then ABR is free, and on a LAN it
-            // opens at the top rung — a 36Mbps 2160p source starts fetching
-            // multi-MB segments and decoding 4K before the cap lands, which
-            // stalls the first seeks. Start under a windowed-1080p ceiling;
-            // portalCapKbps then refines it (and lifts it in fullscreen).
+            // Start above dash.js's low default or a saved bitrate from a
+            // previous slow stream. Measured throughput takes over after startup.
+            initialBitrate: { video: 4000 },
+            // Temporary ceiling until the representation ladder is available.
             maxBitrate: { video: INITIAL_MAX_KBPS },
           },
           buffer: {
@@ -299,61 +293,16 @@ export function useDashPlayback(
         });
       };
 
-      // The FULL video ladder, captured once at streamInitialized while the
-      // opening cap is still generous (INITIAL_MAX_KBPS). Empirically,
-      // `getRepresentationsByType` is NOT a static manifest snapshot — it's
-      // dynamically re-filtered (and re-indexed!) by the current maxBitrate
-      // cap. Recomputing "what's the best available rung" against that live,
-      // possibly-already-shrunk array would only ever see what a PREVIOUS cap
-      // allowed, unable to discover a higher rung to promote back to — so all
-      // "what representations exist" reasoning below uses this static cache
-      // instead; only the actual switch call touches the live, cap-filtered
-      // array (and only after lifting the cap so the target is present in it).
+      // Capture the unfiltered ladder so the startup cap cannot hide a
+      // higher rendition from the quality menu or fullscreen-auto-best.
+      // Switch calls still need indices from the current filtered ladder.
       let allVideoReps: Representation[] = [];
-      // Don't decode more pixels than the player shows: LAN throughput always
-      // says "top rung", but 4K VP9 decode freezes the main thread for seconds
-      // (observed 13s seeked delays, and multi-second scrubs on 36Mbps videos)
-      // and each rung step roughly doubles the buffer-refill burst. Cap ABR at
-      // the cheapest rung whose height covers the portal, ALSO bounded by
-      // defaultCapRef (the user's default-quality setting, e.g. 1080p) — in
-      // both windowed and fullscreen. Fullscreen no longer auto-lifts this on
-      // its own (it used to); a display that wants higher than the default
-      // needs either a manual pick or the fullscreen-auto-best setting, both
-      // of which bypass this function entirely (see qualityStateRef).
-      const portalCapKbps = (): number => {
-        try {
-          const rect = video.getBoundingClientRect();
-          const cssPortalH = Math.max(rect.height, (rect.width * 9) / 16);
-          const wanted = cssPortalH * (window.devicePixelRatio || 1);
-          const heightCeiling =
-            defaultCapRef.current ?? Number.POSITIVE_INFINITY;
-          const portalH = Math.min(wanted, heightCeiling);
-          if (!(portalH > 0)) return -1;
-          let cap = -1;
-          let capHeight = Number.POSITIVE_INFINITY;
-          for (const r of allVideoReps) {
-            if (!r.height || !r.bitrateInKbit) continue;
-            // By the 16:9 box, like the menu's labels and the portal above:
-            // a 2:1 video's 1920×960 is the "1080p" rung, so a 1080p cap
-            // stops there instead of climbing to 2560×1280 (960 < 1080).
-            const h = qualityLabelHeight(r.width, r.height);
-            if (h >= portalH && h < capHeight) {
-              capHeight = h;
-              cap = r.bitrateInKbit;
-            }
-          }
-          return cap; // -1 (no limit) when no rung covers the portal
-        } catch {
-          return -1;
-        }
-      };
-      // Only auto-mode should be touched by resize/fullscreen/streamInit —
-      // a manual pin (direct pick or a fullscreen-auto-best boost) must not
-      // get silently overridden by these.
-      const applyPortalCap = () => {
+      const autoCapKbps = () =>
+        dashQualityCapKbps(allVideoReps, defaultCapRef.current);
+      const applyAutoCap = () => {
         if (qualityStateRef.current.mode !== "auto") return;
         player?.updateSettings({
-          streaming: { abr: { maxBitrate: { video: portalCapKbps() } } },
+          streaming: { abr: { maxBitrate: { video: autoCapKbps() } } },
         });
       };
       const bestRepresentationId = (): string | null => {
@@ -377,7 +326,7 @@ export function useDashPlayback(
         if (id === null) {
           qualityStateRef.current = { mode: "auto" };
           setAutoSwitch(true);
-          applyPortalCap();
+          applyAutoCap();
         } else {
           qualityStateRef.current = { mode: "manual", id };
           setAutoSwitch(false);
@@ -409,7 +358,8 @@ export function useDashPlayback(
         if (t && player) player.setCurrentTrack(t);
       };
       player.on("streamInitialized", () => {
-        allVideoReps = player?.getRepresentationsByType("video") ?? [];
+        allVideoReps =
+          player?.getRepresentationsByTypeUnfiltered("video") ?? [];
         setItems(
           allVideoReps.map((r) => ({
             id: r.id,
@@ -432,7 +382,7 @@ export function useDashPlayback(
         );
         const current = audioTrackIndexOf(player?.getCurrentTrackFor("audio"));
         if (current >= 0) setAudioIndex(current);
-        applyPortalCap();
+        applyAutoCap();
       });
       player.on("currentTrackChanged", (e) => {
         const changed = (e as { newMediaInfo?: MediaInfo }).newMediaInfo;
@@ -444,13 +394,6 @@ export function useDashPlayback(
         if (e.mediaType !== "video" || !e.newRepresentation) return;
         setActiveId(e.newRepresentation.id);
       });
-      if (typeof ResizeObserver !== "undefined") {
-        portalObserver = new ResizeObserver(applyPortalCap);
-        portalObserver.observe(video);
-      }
-      // Entering/leaving fullscreen may not resize the element (it can already
-      // fill its shell), so the observer alone would miss the cap change. Also
-      // drives the fullscreen-auto-best boost/restore.
       const handleFullscreenChange = () => {
         const fullscreen = Boolean(
           document.fullscreenElement ??
@@ -472,7 +415,6 @@ export function useDashPlayback(
           applyQuality(snapshot.mode === "manual" ? snapshot.id : null);
           return;
         }
-        applyPortalCap();
       };
       document.addEventListener("fullscreenchange", handleFullscreenChange);
       onFullscreenChange = handleFullscreenChange;
@@ -482,6 +424,13 @@ export function useDashPlayback(
         if (jumpTimer !== null) window.clearTimeout(jumpTimer);
         jumpTimer = null;
         if (seekActive) return;
+        // In-buffer seeks need no download. Don't replace ready-to-play HD
+        // fragments with the fast-seek rung just to show an existing frame.
+        const target = video.currentTime;
+        const { buffered } = video;
+        for (let i = 0; i < buffered.length; i++) {
+          if (target >= buffered.start(i) && target < buffered.end(i)) return;
+        }
         try {
           const reps = player?.getRepresentationsByType("video") ?? [];
           let low = -1;
@@ -528,10 +477,7 @@ export function useDashPlayback(
             } else {
               const reps = player?.getRepresentationsByType("video") ?? [];
               const throughput = player?.getAverageThroughput("video") ?? 0;
-              // Mirror the portal cap for this imperative jump — it bypasses
-              // ABR, so without it the jump lands on 2160p in a small player
-              // and the capped autoSwitch immediately re-switches away.
-              const capKbps = portalCapKbps();
+              const capKbps = autoCapKbps();
               let jump = -1;
               reps.forEach((r, i) => {
                 if (capKbps > 0 && r.bitrateInKbit > capKbps) return;
@@ -596,7 +542,6 @@ export function useDashPlayback(
     return () => {
       cancelled = true;
       unregisterStats();
-      portalObserver?.disconnect();
       if (onFullscreenChange) {
         document.removeEventListener("fullscreenchange", onFullscreenChange);
       }
