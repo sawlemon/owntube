@@ -525,12 +525,12 @@ export function ShortsFeedClient({
     <div className="absolute inset-0 bg-black">
       {/* Exit cross: the only way out on phones, where the topbar and bottom tab
           bar are hidden for the full-screen feed. Shown only there (chrome is
-          back at ≥901px). */}
+          back at ≥640px). */}
       <button
         type="button"
         aria-label="Close shorts"
         onClick={exitShorts}
-        className="absolute right-3 top-[calc(0.5rem+env(safe-area-inset-top))] z-50 flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/65 min-[901px]:hidden"
+        className="absolute right-3 top-[calc(0.5rem+env(safe-area-inset-top))] z-50 flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/65 sm:hidden"
       >
         <svg
           viewBox="0 0 24 24"

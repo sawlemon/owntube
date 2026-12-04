@@ -7,6 +7,7 @@ import {
   activeForPath,
   BOTTOM_NAV,
   bottomNavItemsFromKeys,
+  type NavItem,
 } from "@/components/shell/nav-config";
 import { DEFAULT_BOTTOM_NAV_KEYS } from "@/lib/bottom-nav";
 import { cn } from "@/lib/utils";
@@ -17,8 +18,11 @@ type ShellBottomNavProps = {
   account: ReactNode;
 };
 
-export function ShellBottomNav({ account }: ShellBottomNavProps) {
-  const pathname = usePathname();
+/**
+ * The primary destinations. As on YouTube, the phone's bottom bar and the icon
+ * rail on wider screens carry the same ones (the bottom-bar setting).
+ */
+export function usePrimaryNavItems(): NavItem[] {
   const settings = trpc.settings.get.useQuery(undefined, {
     staleTime: 60_000,
   });
@@ -30,7 +34,12 @@ export function ShellBottomNav({ account }: ShellBottomNavProps) {
     keys && keys.length > 0
       ? bottomNavItemsFromKeys(keys)
       : bottomNavItemsFromKeys([...DEFAULT_BOTTOM_NAV_KEYS]);
-  const tabs = items.length > 0 ? items : BOTTOM_NAV;
+  return items.length > 0 ? items : BOTTOM_NAV;
+}
+
+export function ShellBottomNav({ account }: ShellBottomNavProps) {
+  const pathname = usePathname();
+  const tabs = usePrimaryNavItems();
 
   // Publish the bar's height (0 when hidden on wide screens) as
   // --ot-bottom-nav-h so fixed overlays like the action toast sit above it.
@@ -54,7 +63,7 @@ export function ShellBottomNav({ account }: ShellBottomNavProps) {
     <nav
       ref={navRef}
       aria-label="Primary"
-      className="ot-shell-bottom-nav grid shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--background))] pb-[env(safe-area-inset-bottom)] min-[901px]:hidden"
+      className="ot-shell-bottom-nav grid shrink-0 border-t border-[hsl(var(--border))] bg-[hsl(var(--background))] pb-[env(safe-area-inset-bottom)] sm:hidden"
       // +1 column for the always-present Account button.
       style={{
         gridTemplateColumns: `repeat(${tabs.length + 1}, minmax(0, 1fr))`,

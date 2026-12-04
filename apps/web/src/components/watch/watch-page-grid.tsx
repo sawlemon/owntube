@@ -100,7 +100,9 @@ export function WatchPageGrid({
     <main
       style={{ "--watch-sidebar-width": `${width}px` } as CSSProperties}
       className={cn(
-        "ot-page grid min-h-0 grid-cols-1 gap-x-8 gap-y-5",
+        // YouTube's spacing: 24px around and between the columns, the title
+        // 12px under the player; phones put the player flush under the topbar.
+        "ot-page grid min-h-0 grid-cols-1 gap-x-6 gap-y-3 max-sm:!pt-0 lg:!px-6 lg:!pt-6",
         "lg:grid-cols-[minmax(0,1fr)_min(var(--watch-sidebar-width),45%)]",
         cinemaMode
           ? "lg:grid-rows-[auto_1fr] lg:[grid-template-areas:'player_player'_'primary_sidebar']"
@@ -124,7 +126,7 @@ export function WatchPageGrid({
           aria-valuemin={SIDEBAR_WIDTH.min}
           aria-valuemax={SIDEBAR_WIDTH.max}
           tabIndex={0}
-          className="absolute -left-6 top-0 bottom-0 z-10 !mt-0 hidden w-4 cursor-col-resize touch-none outline-none lg:block"
+          className="absolute -left-5 top-0 bottom-0 z-10 !mt-0 hidden w-4 cursor-col-resize touch-none outline-none lg:block"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}

@@ -2,10 +2,14 @@
 
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { PlayerHost } from "@/components/player/player-host";
 import { ShellBottomNav } from "@/components/shell/shell-bottom-nav";
-import { ShellSidebar } from "@/components/shell/shell-sidebar";
+import {
+  ShellDrawer,
+  ShellRail,
+  ShellSidebar,
+} from "@/components/shell/shell-sidebar";
 import { ShellTopbar } from "@/components/shell/shell-topbar";
 import { isKidsPath } from "@/lib/kids-routes";
 import { isMusicPath } from "@/lib/music-routes";
@@ -28,18 +32,28 @@ type AppShellProps = {
   initialSidebarOpen?: boolean;
 };
 
-function isDesktop(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.matchMedia("(min-width: 901px)").matches;
-}
+/** Where the guide sits inline (YouTube's breakpoint); narrower uses the drawer. */
+const INLINE_GUIDE_QUERY = "(min-width: 1313px)";
 
-/** Remembers a desktop open/close; the sidebar is hidden below 901px anyway. */
+/** Remembers the inline guide's open/close for the next request's first paint. */
 function saveSidebarState(open: boolean): void {
-  if (!isDesktop()) return;
   // biome-ignore lint/suspicious/noDocumentCookie: a plain cookie the server layout reads on the next request.
   document.cookie = `${SIDEBAR_COOKIE}=${open ? "open" : "closed"}; path=/; max-age=31536000; samesite=lax`;
 }
 
+/**
+ * The OwnTube chrome, laid out as YouTube's at each width:
+ *
+ *   ≥1313px    topbar over guide (228px) | content; menu folds it to the rail
+ *   792–1312   topbar over rail (72px) | content; menu opens the drawer
+ *   640–791    topbar over content; menu opens the drawer
+ *   <640       topbar, content, bottom tab bar (phones)
+ *
+ * The watch page has neither guide nor rail at any width; its menu button
+ * opens the drawer, as on YouTube. Which of these shows is decided by CSS, so
+ * the server render is already right and a resize or rotation never leaves a
+ * stale state behind.
+ */
 export function AppShell({
   children,
   topbarRight,
@@ -52,53 +66,50 @@ export function AppShell({
   const pathname = usePathname();
   const isShortsRoute =
     pathname === "/shorts" || pathname.startsWith("/shorts?");
+  const isWatchRoute = pathname === "/watch";
   // Kids and Music draw their own chrome (components/kids, components/music-app).
   const bare =
     nativeApp || standalone || isKidsPath(pathname) || isMusicPath(pathname);
-  // Start from the saved desktop state (open when none) so the SSR HTML paints
-  // at the final content width; opening or closing it after hydration would
-  // snap the content column (and the watch player inside it) by ~228px. The
-  // sidebar is display:none below 901px, so the effect closes it there.
+  // The saved state (open when none), so the SSR HTML paints at the final
+  // content width.
   const [sidebarOpen, setSidebarOpen] = useState(initialSidebarOpen);
-  const close = useCallback(() => {
-    setSidebarOpen(false);
-    saveSidebarState(false);
-  }, []);
-  const toggleSidebar = useCallback(() => {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const onMenu = useCallback(() => {
+    if (isWatchRoute || !window.matchMedia(INLINE_GUIDE_QUERY).matches) {
+      setDrawerOpen((open) => !open);
+      return;
+    }
     setSidebarOpen((open) => {
       saveSidebarState(!open);
       return !open;
     });
-  }, []);
-
-  useEffect(() => {
-    if (!isDesktop()) setSidebarOpen(false);
-  }, []);
+  }, [isWatchRoute]);
 
   return (
-    <div className="ot-app-shell flex h-[100dvh] w-full overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
+    <div className="ot-app-shell flex h-[100dvh] w-full flex-col overflow-hidden bg-[hsl(var(--background))] text-[hsl(var(--foreground))]">
       {bare ? null : (
-        <ShellSidebar
-          open={sidebarOpen}
-          onClose={close}
-          isLoggedIn={isLoggedIn}
+        <ShellTopbar
+          onOpenMenu={onMenu}
+          topbarRight={topbarRight}
+          hiddenOnMobile={isShortsRoute}
         />
       )}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1">
         {bare ? null : (
-          <ShellTopbar
-            sidebarOpen={sidebarOpen}
-            onOpenMenu={toggleSidebar}
-            topbarRight={topbarRight}
-            hiddenOnMobile={isShortsRoute}
+          <ShellSidebar
+            open={sidebarOpen}
+            enabled={!isWatchRoute}
+            isLoggedIn={isLoggedIn}
           />
         )}
+        {bare || isWatchRoute ? null : <ShellRail sidebarOpen={sidebarOpen} />}
         {/* Stable, relatively-positioned scroll container. PlayerHost lives
             inside it so the full-size player is position:absolute in content
             space — the browser scrolls it natively (no per-frame JS). */}
         <div
           className={cn(
-            "relative min-h-0 flex-1",
+            "relative min-h-0 min-w-0 flex-1",
             isShortsRoute
               ? "overflow-hidden"
               : "ot-app-scroll overflow-y-auto overflow-x-hidden",
@@ -107,13 +118,20 @@ export function AppShell({
           {children}
           <PlayerHost />
         </div>
-        {/* Shorts is a full-bleed, chrome-free experience on phones (the topbar
-            is hidden too) — drop the bottom tab bar so the feed uses the whole
-            height; the in-feed exit cross navigates back. */}
-        {isShortsRoute || bare ? null : (
-          <ShellBottomNav account={bottomNavAccount} />
-        )}
       </div>
+      {/* Shorts is a full-bleed, chrome-free experience on phones (the topbar
+          is hidden too) — drop the bottom tab bar so the feed uses the whole
+          height; the in-feed exit cross navigates back. */}
+      {isShortsRoute || bare ? null : (
+        <ShellBottomNav account={bottomNavAccount} />
+      )}
+      {bare ? null : (
+        <ShellDrawer
+          open={drawerOpen}
+          onClose={closeDrawer}
+          isLoggedIn={isLoggedIn}
+        />
+      )}
     </div>
   );
 }

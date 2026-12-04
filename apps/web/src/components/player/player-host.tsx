@@ -86,6 +86,8 @@ export function PlayerHost() {
     left: number;
     top: number;
     width: number;
+    /** From the slot's top to the end of the watch page: the pinned player's track. */
+    pinTrack: number;
   } | null>(null);
   const [miniEnabled, setMiniEnabled] = useState(true);
   const [entered, setEntered] = useState(false);
@@ -116,6 +118,11 @@ export function PlayerHost() {
   // positioning context flips (absolute↔fixed), so keep scroll-to-mini off on
   // iOS — it's meant for true (mouse) desktops anyway.
   const [isIosLike, setIsIosLike] = useState(false);
+  // Phones pin the watch player to the top while the page scrolls under it,
+  // as YouTube's mobile site and app do. Decided by the screen's short side
+  // too, so rotating a phone never switches it (and never moves the <video>).
+  const [isPhoneScreen, setIsPhoneScreen] = useState(false);
+  const pinned = isPhoneScreen || isMobile;
 
   const isShorts = pathname === "/shorts" || pathname.startsWith("/shorts?");
   const onWatch = slotEl !== null;
@@ -125,7 +132,7 @@ export function PlayerHost() {
   const watchScrollMini =
     active !== null &&
     onWatch &&
-    !isMobile &&
+    !pinned &&
     !isIosLike &&
     miniEnabled &&
     slotOffscreen;
@@ -152,7 +159,8 @@ export function PlayerHost() {
     setCorner(readMiniCorner());
     setMiniWidth(readMiniWidth());
     setIsIosLike(isIosLikeBrowser());
-    const mq = window.matchMedia("(max-width: 900px)");
+    setIsPhoneScreen(Math.min(window.screen.width, window.screen.height) < 600);
+    const mq = window.matchMedia("(max-width: 639px)");
     const onChange = () => setIsMobile(mq.matches);
     onChange();
     mq.addEventListener("change", onChange);
@@ -219,20 +227,25 @@ export function PlayerHost() {
       const sr = scroller?.getBoundingClientRect();
       const scrollTop = scroller?.scrollTop ?? 0;
       const scrollLeft = scroller?.scrollLeft ?? 0;
+      const pageBottom = page?.getBoundingClientRect().bottom ?? r.bottom;
       setRect({
         left: r.left - (sr?.left ?? 0) + scrollLeft,
         top: r.top - (sr?.top ?? 0) + scrollTop,
         width: r.width,
+        pinTrack: Math.max(r.height, pageBottom - r.top),
       });
     };
+    const page = slotEl.closest("main");
     const schedule = () => {
       if (!raf) raf = window.requestAnimationFrame(measure);
     };
     measure();
-    // Slot resizes (cinema), and content reflow above it, both move the slot.
+    // Slot resizes (cinema), and content reflow above it, both move the slot;
+    // the page growing (comments, related) lengthens the pinned player's track.
     const ro = new ResizeObserver(schedule);
     ro.observe(slotEl);
     if (scroller) ro.observe(scroller);
+    if (page) ro.observe(page);
     window.addEventListener("resize", schedule);
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
@@ -490,12 +503,15 @@ export function PlayerHost() {
   let style: React.CSSProperties;
   if (mode === "full") {
     // position:absolute in `.ot-app-scroll` content space → scrolls natively.
+    // Pinned (phones), the box runs down the whole page and the player inside
+    // is sticky, so it stays at the top with no JS and no position change.
     style = rect
       ? {
           position: "absolute",
           left: rect.left,
           top: rect.top,
           width: rect.width,
+          height: pinned ? rect.pinTrack : undefined,
         }
       : { position: "absolute", left: 0, top: 0, width: 0, opacity: 0 };
   } else {
@@ -530,7 +546,10 @@ export function PlayerHost() {
       {...dragProps}
       className={
         mode === "full"
-          ? "z-20 overflow-hidden bg-black"
+          ? pinned
+            ? // No overflow clip here: it would stop the sticky child.
+              "pointer-events-none z-20"
+            : "z-20 overflow-hidden bg-black"
           : cn(
               "group z-50 w-[min(420px,94vw)] cursor-move touch-none overflow-hidden rounded-[var(--radius-card)] border border-[hsl(var(--border))] bg-[hsl(var(--card))] shadow-2xl ring-1 ring-black/5 transition-opacity duration-300",
               entered ? "opacity-100" : "opacity-0",
@@ -539,7 +558,11 @@ export function PlayerHost() {
     >
       <div
         className={
-          mode === "mini" ? "relative aspect-video w-full bg-black" : "w-full"
+          mode === "mini"
+            ? "relative aspect-video w-full bg-black"
+            : pinned
+              ? "pointer-events-auto sticky top-0 w-full overflow-hidden bg-black"
+              : "w-full"
         }
       >
         {playerEl}

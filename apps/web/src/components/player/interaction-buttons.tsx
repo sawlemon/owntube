@@ -38,7 +38,7 @@ type InteractionButtonsProps = {
 
 /** YouTube's proportions: 40px pills with 24px glyphs. */
 const pillBase =
-  "flex h-10 items-center gap-2 text-sm font-medium transition active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50";
+  "flex h-9 items-center gap-2 text-sm font-medium transition sm:h-10 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50";
 
 function pillTone(active: boolean) {
   // App-wide active rule: neutral surface with a brand tint + filled glyph.
@@ -163,7 +163,7 @@ export function InteractionButtons({
         type="button"
         className={cn(
           pillBase,
-          "w-10 justify-center rounded-full 2xl:w-auto 2xl:px-4",
+          "w-9 justify-center rounded-full sm:w-10 2xl:w-auto 2xl:px-4",
           pillTone(active),
         )}
         disabled={disabled}
@@ -206,7 +206,7 @@ export function InteractionButtons({
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
       <div className="flex divide-x divide-[hsl(var(--border))] overflow-hidden rounded-full">
         {reaction("like")}
         {reaction("dislike")}
@@ -217,7 +217,7 @@ export function InteractionButtons({
           type="button"
           className={cn(
             pillBase,
-            "w-10 max-w-56 justify-center rounded-full 2xl:w-auto 2xl:px-4",
+            "w-9 max-w-56 justify-center rounded-full sm:w-10 2xl:w-auto 2xl:px-4",
             pillTone(membership.active),
           )}
           disabled={disabled}
@@ -255,7 +255,7 @@ export function InteractionButtons({
           type="button"
           className={cn(
             pillBase,
-            "w-10 justify-center rounded-full",
+            "w-9 justify-center rounded-full sm:w-10",
             pillTone(memoOpen),
           )}
           title={memoOpen ? "Close memo" : "Add memo"}
@@ -295,7 +295,7 @@ export function InteractionButtons({
         thumbnailUrl={thumbnailUrl}
         surface="watch"
         alwaysVisible
-        triggerClassName="h-10 w-10 bg-[hsl(var(--muted)_/_0.6)] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+        triggerClassName="h-9 w-9 sm:h-10 sm:w-10 bg-[hsl(var(--muted)_/_0.6)] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
         // These are this row's own controls; Share lives in the menu.
         visibleActions={[
           "like",

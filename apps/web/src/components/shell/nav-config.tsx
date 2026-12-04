@@ -15,7 +15,7 @@ export type NavKey =
   | "queue"
   | "saved";
 
-type NavItem = {
+export type NavItem = {
   key: NavKey;
   href: string;
   label: string;
@@ -526,7 +526,7 @@ export const ACCOUNT_LINKS: { href: string; label: string; icon: ReactNode }[] =
 
 /**
  * The mobile account sheet doubles as the sidebar's stand-in (the sidebar is
- * hidden under 901px): library group + account links. Subscriptions stays out
+ * hidden under 640px): library group + account links. Subscriptions stays out
  * — it has a bottom-bar tab.
  */
 export const MOBILE_SHEET_LINKS: {

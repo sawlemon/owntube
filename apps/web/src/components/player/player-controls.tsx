@@ -982,9 +982,9 @@ export function ShortsQualityPicker({
       ref={rootRef}
       data-controls
       className={cn(
-        // Below 901px the shorts exit cross owns the top-right corner, so sit to
-        // its left; back to the corner at ≥901px where the cross is hidden.
-        "pointer-events-auto absolute right-14 top-2 z-30 transition-opacity duration-200 min-[901px]:right-3 min-[901px]:top-3",
+        // Below 640px the shorts exit cross owns the top-right corner, so sit to
+        // its left; back to the corner at ≥640px where the cross is hidden.
+        "pointer-events-auto absolute right-14 top-2 z-30 transition-opacity duration-200 sm:right-3 sm:top-3",
         chromeShown ? "opacity-100" : "opacity-0",
       )}
     >

@@ -1067,3 +1067,36 @@ html[data-native-app] .ot-app-scroll {
   border-radius: 999px;
   background: #ff0033;
 }
+
+/*
+ * Search results, laid out as YouTube's: full-width cards on phones, and from
+ * 640px one column of rows, the thumbnail (up to 500px) beside a larger title
+ * and the byline. The channel avatar beside the title is left out there.
+ */
+.ot-video-list {
+  display: grid;
+  row-gap: 1.5rem;
+}
+
+@media (min-width: 640px) {
+  .ot-video-list {
+    max-width: 1096px;
+    row-gap: 1rem;
+  }
+
+  .ot-video-list > li > article {
+    display: grid;
+    grid-template-columns: min(500px, 45%) minmax(0, 1fr);
+    align-items: start;
+    column-gap: 1rem;
+  }
+
+  .ot-video-list .ot-video-card-meta > :first-child {
+    display: none;
+  }
+
+  .ot-video-list .ot-video-card-title {
+    font-size: 18px;
+    line-height: 26px;
+  }
+}

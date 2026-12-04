@@ -386,7 +386,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
             <>
               <div className="space-y-3">
                 <div className="space-y-1">
-                  <h1 className="ot-video-card-title m-0 text-2xl font-extrabold leading-8 tracking-tight text-[hsl(var(--foreground))] sm:text-3xl sm:leading-9">
+                  <h1 className="ot-video-card-title m-0 text-lg font-bold leading-6 text-[hsl(var(--foreground))] sm:text-xl sm:leading-7">
                     <DeArrowTitle videoId={videoId} title={pageTitle} />
                   </h1>
                   <p className="m-0 flex flex-wrap items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
