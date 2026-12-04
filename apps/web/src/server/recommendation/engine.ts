@@ -711,7 +711,8 @@ async function ensureRecommendationPool(
       blockedChannelIds: blockedRecommendationChannels,
     };
     const diversified = favourites
-      ? // One slot in five, and none past the fresh picks.
+      ? // Every favourite stays in the stream; Home lays them out at the
+        // mode's share (feed router, home-mode.ts) and drops the rest.
         interleaveRewatches(
           fresh,
           enrichVideosWithStoredChannelAvatars(
@@ -719,7 +720,6 @@ async function ensureRecommendationPool(
             loadFavouriteRewatches(db, userId, rewatchOpts),
           ),
           FAVOURITE_EVERY,
-          { appendLeftovers: false },
         )
       : includeWatched
         ? interleaveRewatches(

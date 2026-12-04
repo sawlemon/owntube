@@ -14,17 +14,20 @@ import { useWatchProgress } from "@/components/videos/video-membership-context";
 export function VideoCardShell({
   videoId,
   dimmed,
+  offeredAgain,
   children,
 }: {
   videoId?: string;
   dimmed?: boolean;
+  /** A favourite offered for rewatching: watched on purpose, so it stays bright. */
+  offeredAgain?: boolean;
   children: ReactNode;
 }) {
   const progress = useWatchProgress(videoId);
   const watched = progress
     ? progress.completed || progress.fraction >= 0.9
     : false;
-  const recede = dimmed || watched;
+  const recede = dimmed || (watched && !offeredAgain);
   return (
     <article
       data-watched={watched ? "" : undefined}

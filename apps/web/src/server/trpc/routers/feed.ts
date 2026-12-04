@@ -19,6 +19,7 @@ import {
 } from "@/server/recommendation/engine";
 import { spaceFavourites } from "@/server/recommendation/favourites";
 import { feedRotation } from "@/server/recommendation/feed-rotation";
+import { homeModeState, shareForView } from "@/server/recommendation/home-mode";
 import { advancePoolEpoch } from "@/server/recommendation/pool-epoch";
 import { settlePoolBuild } from "@/server/recommendation/pool-invalidation";
 import { trendingTailRelevance } from "@/server/recommendation/scoring";
@@ -516,17 +517,26 @@ export const feedRouter = router({
           view && ranked.length > 0
             ? feedRotation.order(ctx.userId, view, ranked)
             : ranked;
-        // Rotation moves shown picks back, which can bunch favourites; put
-        // them back at one slot in five on what is actually shown.
-        const userSettings = getUserSettings(ctx.db, ctx.userId);
-        const stream =
-          userSettings.includeWatchedInRecommendations &&
-          userSettings.smartFavourites
-            ? spaceFavourites(
-                rotated,
-                (v) => v.recommendationReason?.kind === "rewatch",
-              )
-            : rotated;
+        // Favourites at the Home mode's share (explore / comfort / auto),
+        // laid out on what is actually shown, after the rotation. One share
+        // per visit, so its pages agree.
+        const modeState = homeModeState(ctx.db, ctx.userId);
+        const favouriteShare = shareForView(
+          ctx.userId,
+          view,
+          modeState.mode,
+          modeState.share,
+        );
+        // Comfort keeps the favourites in their ranked order on every visit
+        // (the rotation would sink the ones shown before); new picks rotate.
+        const stream = modeState.enabled
+          ? spaceFavourites(
+              rotated,
+              (v) => v.recommendationReason?.kind === "rewatch",
+              favouriteShare,
+              modeState.mode === "comfort" ? ranked : undefined,
+            )
+          : rotated;
         const { videos, hasMore } = sliceHomeFeedStream(stream, skip, pageSize);
         if (view && videos.length > 0) {
           feedRotation.markShown(
@@ -541,6 +551,8 @@ export const feedRouter = router({
           coldStart,
           hasMore,
           region,
+          homeMode: modeState.enabled ? modeState.mode : undefined,
+          favouriteShare: modeState.enabled ? favouriteShare : undefined,
         };
       }
       const limit = Math.min(200, skip + pageSize + pageSize);

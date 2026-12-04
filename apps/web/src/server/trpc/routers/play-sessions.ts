@@ -5,6 +5,7 @@ import {
   playSessionInputSchema,
   recordPlaySession,
 } from "@/server/play-sessions/store";
+import { homeModeState } from "@/server/recommendation/home-mode";
 import { protectedProcedure, router } from "@/server/trpc/init";
 
 export const playSessionsRouter = router({
@@ -12,9 +13,24 @@ export const playSessionsRouter = router({
   record: protectedProcedure
     .input(playSessionInputSchema)
     .mutation(({ ctx, input }) => {
-      recordPlaySession(ctx.db, ctx.userId, input);
+      const home = homeModeState(ctx.db, ctx.userId);
+      recordPlaySession(ctx.db, ctx.userId, input, {
+        mode: home.enabled ? home.mode : "off",
+        favouriteShare: home.share,
+      });
       return { ok: true };
     }),
+
+  /** The Home mode switch: the chosen mode and what Auto would give now. */
+  homeMode: protectedProcedure.query(({ ctx }) => {
+    const home = homeModeState(ctx.db, ctx.userId);
+    return {
+      enabled: home.enabled,
+      mode: home.mode,
+      autoShare: home.autoShare,
+      share: home.share,
+    };
+  }),
 
   /** How much has been recorded, for the Algorithm page. */
   summary: protectedProcedure.query(({ ctx }) => {

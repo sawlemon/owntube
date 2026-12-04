@@ -112,7 +112,11 @@ export function VideoCard({
     "h-full w-full object-cover transition duration-500 ease-out group-hover:scale-[1.04]";
 
   return (
-    <VideoCardShell videoId={videoId} dimmed={dimmed}>
+    <VideoCardShell
+      videoId={videoId}
+      dimmed={dimmed}
+      offeredAgain={recommendationReason?.kind === "rewatch"}
+    >
       {videoId ? (
         // Swipe wraps only the video frame — meta below stays put and the
         // underlay matches the thumbnail's height and rounding.

@@ -45,7 +45,11 @@ const report = (over: Partial<PlaySessionInput>): PlaySessionInput => ({
 describe("recordPlaySession", () => {
   it("merges reports of one sitting: counters grow, the newest report sets the moment", () => {
     const { db, sqlite, userId } = setup();
-    recordPlaySession(db, userId, report({}));
+    recordPlaySession(db, userId, report({}), {
+      mode: "comfort",
+      favouriteShare: 0.75,
+    });
+    // The mode is the one the sitting began in, whatever comes later.
     recordPlaySession(
       db,
       userId,
@@ -55,6 +59,7 @@ describe("recordPlaySession", () => {
         endPositionSeconds: 19,
         volume: 0.8,
       }),
+      { mode: "explore", favouriteShare: 0 },
     );
     // A late, older report (keepalive on page hide) must not roll anything back.
     recordPlaySession(
@@ -79,6 +84,8 @@ describe("recordPlaySession", () => {
       endedAtMs: 1_030_000,
       deviceClass: "phone",
       source: "home",
+      homeMode: "comfort",
+      favouriteShare: 0.75,
     });
     sqlite.close();
   });

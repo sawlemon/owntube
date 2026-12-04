@@ -4,6 +4,7 @@ import { createServerSideHelpers } from "@trpc/react-query/server";
 import { redirect } from "next/navigation";
 import superjson from "superjson";
 import { HomeBlocksClient } from "@/components/home/home-blocks-client";
+import { HomeModeSwitch } from "@/components/home/home-mode-switch";
 import {
   blockFeedFilter,
   blockFetchCount,
@@ -107,6 +108,8 @@ export default async function HomePage() {
   return (
     <main className="ot-page">
       <HydrationBoundary state={helpers.dehydrate()}>
+        {/* Below md the topbar has no room: the mode switch leads the page. */}
+        <HomeModeSwitch labels className="mb-4 md:hidden" />
         <HomeBlocksClient initialBlocks={blocks} feedView={feedView} />
       </HydrationBoundary>
     </main>

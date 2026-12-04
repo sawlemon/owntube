@@ -4,11 +4,17 @@ import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
+import { HomeModeSwitch } from "@/components/home/home-mode-switch";
 import { BrandLogo } from "@/components/shell/brand-logo";
 import { MenuIcon } from "@/components/shell/shell-sidebar";
 import { TopbarBackButton } from "@/components/shell/topbar-back-button";
 import { TopbarSearch } from "@/components/shell/topbar-search";
 import { cn } from "@/lib/utils";
+
+/** The pages the Home mode shapes: Home and Recommended. */
+export function isHomeFeedPath(pathname: string): boolean {
+  return pathname === "/" || pathname === "/recommended";
+}
 
 type ShellTopbarProps = {
   onOpenMenu: () => void;
@@ -35,6 +41,7 @@ export function ShellTopbar({
   const router = useRouter();
   const [searchOpen, setSearchOpen] = useState(false);
   const onSearchPage = pathname === "/search";
+  const onHomeFeed = isHomeFeedPath(pathname);
   const phoneSearch = searchOpen || onSearchPage;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: closes on navigation only.
@@ -112,6 +119,10 @@ export function ShellTopbar({
       >
         <TopbarSearch />
       </div>
+
+      {/* Beside the search bar on the feeds it shapes; narrower screens get
+          it at the top of the page instead (HomeModeBar). */}
+      {onHomeFeed ? <HomeModeSwitch className="hidden md:inline-flex" /> : null}
 
       {phoneSearch ? null : (
         <div className="flex flex-1 justify-end sm:hidden">

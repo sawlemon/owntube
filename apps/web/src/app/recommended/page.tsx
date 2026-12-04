@@ -1,4 +1,5 @@
 import { HomeFeedClient } from "@/components/home/home-feed-client";
+import { HomeModeSwitch } from "@/components/home/home-mode-switch";
 import { auth } from "@/server/auth";
 import { getDb } from "@/server/db/client";
 import {
@@ -20,6 +21,8 @@ export default async function RecommendedPage() {
 
   return (
     <main className="ot-page">
+      {/* Below md the topbar has no room: the mode switch leads the page. */}
+      <HomeModeSwitch labels className="mb-4 md:hidden" />
       <HomeFeedClient region={region} isAuthed={isAuthed} />
     </main>
   );

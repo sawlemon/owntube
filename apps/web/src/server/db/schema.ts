@@ -162,6 +162,9 @@ export const playSessions = sqliteTable(
     viewportWidth: integer("viewport_width"),
     viewportHeight: integer("viewport_height"),
     standalone: integer("standalone"),
+    /** The Home mode, and the favourites' share it gave, when the sitting began. */
+    homeMode: text("home_mode"),
+    favouriteShare: real("favourite_share"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },

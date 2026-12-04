@@ -17,6 +17,7 @@ export function IncludeWatchedToggle() {
       Promise.all([
         utils.settings.get.invalidate(),
         utils.feed.home.invalidate(),
+        utils.playSessions.homeMode.invalidate(),
       ]),
   });
 

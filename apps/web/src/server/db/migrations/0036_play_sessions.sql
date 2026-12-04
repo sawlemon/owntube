@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS `play_sessions` (
 	`viewport_width` integer,
 	`viewport_height` integer,
 	`standalone` integer,
+	`home_mode` text,
+	`favourite_share` real,
 	`created_at` integer NOT NULL,
 	`updated_at` integer NOT NULL,
 	FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade

@@ -116,6 +116,8 @@ export function recordPlaySession(
   db: AppDb,
   userId: number,
   input: PlaySessionInput,
+  /** The Home mode when the sitting began: written once, on its first report. */
+  home?: { mode: string; favouriteShare: number },
 ): void {
   const now = Math.floor(Date.now() / 1000);
   const set: Record<string, unknown> = {
@@ -187,6 +189,10 @@ export function recordPlaySession(
       viewportWidth: num(input.viewportWidth),
       viewportHeight: num(input.viewportHeight),
       standalone: flag(input.standalone),
+      homeMode: home?.mode ?? null,
+      favouriteShare: home
+        ? Math.round(home.favouriteShare * 1000) / 1000
+        : null,
       createdAt: now,
       updatedAt: now,
     })

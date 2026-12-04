@@ -113,10 +113,12 @@ describe("spaceFavourites", () => {
   it("puts favourites back at one slot in five and drops the excess", () => {
     const stream = [
       ...Array.from({ length: 5 }, (_, i) => ({ id: `fav${i}`, fav: true })),
-      ...Array.from({ length: 8 }, (_, i) => ({ id: `new${i}`, fav: false })),
+      ...Array.from({ length: 9 }, (_, i) => ({ id: `new${i}`, fav: false })),
     ];
     const out = spaceFavourites(stream, (v) => v.fav);
-    expect(out).toHaveLength(10);
+    expect(out).toHaveLength(11);
+    // It ends on a fresh pick: favourites past the share are dropped.
+    expect(out[out.length - 1]?.fav).toBe(false);
     expect(out.filter((v) => v.fav).map((v) => out.indexOf(v))).toEqual([4, 9]);
   });
 });
@@ -172,8 +174,15 @@ describe("loadFavouriteRewatches", () => {
       excludeVideoIds: new Set(["disliked"]),
       blockedChannelIds: new Set(["UCblocked"]),
     });
-    expect(picks).toHaveLength(5);
-    expect(picks.every((p) => p.videoId.startsWith("d"))).toBe(true);
+    // The five due Drew favourites first, then the one watched half a day
+    // ago (not due yet, for a high share); the one-off never.
+    expect(
+      picks
+        .map((p) => p.videoId)
+        .slice(0, 5)
+        .sort(),
+    ).toEqual(["d1", "d2", "d3", "d4", "d5"]);
+    expect(picks.map((p) => p.videoId).slice(5)).toEqual(["recent"]);
     expect(picks[0]).toMatchObject({
       recommendationReason: { kind: "rewatch" },
       candidateSource: "favourite",

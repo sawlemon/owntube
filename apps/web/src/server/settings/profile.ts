@@ -185,11 +185,17 @@ export const appSettingsSchema = z.object({
   includeWatchedInRecommendations: z.boolean().default(false),
   /**
    * With rewatches on: offer only videos you have come back to before, each
-   * when it is due by your own rhythm, one slot in five
+   * when it is due by your own rhythm, at the Home mode's share
    * (recommendation/favourites.ts). Off: the earlier rewatch mix (any finished
    * video from channels watched most, one slot in four).
    */
   smartFavourites: z.boolean().default(true),
+  /**
+   * The switch beside the search bar: how much of Home is favourites. "auto"
+   * follows the recent rewatch rate, "comfort" is mostly favourites,
+   * "explore" none (recommendation/home-mode.ts).
+   */
+  homeMode: z.enum(["auto", "comfort", "explore"]).default("auto"),
   /**
    * Caption language a video starts on when captions are on: "original" (the
    * video's own language) or a BCP-47 tag, falling back to the original when
@@ -354,6 +360,7 @@ const defaultSettings: AppSettings = {
   personalizedFeedOnly: true,
   includeWatchedInRecommendations: false,
   smartFavourites: true,
+  homeMode: "auto",
   sponsorBlockEnabled: true,
   sponsorBlockAutoSkip: true,
   sponsorBlockCategories: DEFAULT_SPONSORBLOCK_CATEGORIES,
