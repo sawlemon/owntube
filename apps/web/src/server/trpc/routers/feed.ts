@@ -517,7 +517,7 @@ export const feedRouter = router({
             ? feedRotation.order(ctx.userId, view, ranked)
             : ranked;
         // Rotation moves shown picks back, which can bunch favourites; put
-        // them back at one slot in ten on what is actually shown.
+        // them back at one slot in five on what is actually shown.
         const userSettings = getUserSettings(ctx.db, ctx.userId);
         const stream =
           userSettings.includeWatchedInRecommendations &&

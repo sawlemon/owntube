@@ -18,11 +18,14 @@ import type { ScoredVideo } from "@/server/recommendation/types";
 
 /** Plays this close together are one sitting (a replay inside the same visit). */
 export const SITTING_GAP_MS = 30 * 60 * 1000;
-/** One feed slot in this many is a favourite. */
-export const FAVOURITE_EVERY = 10;
-/** Favourites per pool, and per channel within it. */
-const FAVOURITE_MAX = 36;
-const FAVOURITE_MAX_PER_CHANNEL = 3;
+/**
+ * One feed slot in this many is a favourite: 21% of the owner's plays were
+ * repeats, about one in five. No per-channel cap: five channels made 65% of
+ * the repeat plays, so the ranking (returns × how due) decides alone.
+ */
+export const FAVOURITE_EVERY = 5;
+/** Favourites per pool: enough for every fifth slot of a full 360-pick pool. */
+const FAVOURITE_MAX = 72;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Fallback return rhythm when a video has too few gaps of its own. */
 const MUSIC_GAP_MS = 2 * DAY_MS;
@@ -134,7 +137,7 @@ export function favouriteStats(
   return out;
 }
 
-/** The favourites to offer now, best first, a few per channel. */
+/** The favourites to offer now, best first. */
 export function loadFavouriteRewatches(
   db: AppDb,
   userId: number,
@@ -169,13 +172,9 @@ export function loadFavouriteRewatches(
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score || b.f.sittings - a.f.sittings);
 
-  const perChannel = new Map<string, number>();
   const out: ScoredVideo[] = [];
   for (const { f } of ranked) {
     if (out.length >= FAVOURITE_MAX) break;
-    const n = perChannel.get(f.channelId) ?? 0;
-    if (n >= FAVOURITE_MAX_PER_CHANNEL) continue;
-    perChannel.set(f.channelId, n + 1);
     out.push({
       videoId: f.videoId,
       title: f.title,

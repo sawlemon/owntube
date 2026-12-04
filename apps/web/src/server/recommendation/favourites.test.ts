@@ -110,21 +110,19 @@ describe("favouriteStats and favouriteScore", () => {
 });
 
 describe("spaceFavourites", () => {
-  it("puts favourites back at one slot in ten and drops the excess", () => {
+  it("puts favourites back at one slot in five and drops the excess", () => {
     const stream = [
       ...Array.from({ length: 5 }, (_, i) => ({ id: `fav${i}`, fav: true })),
-      ...Array.from({ length: 18 }, (_, i) => ({ id: `new${i}`, fav: false })),
+      ...Array.from({ length: 8 }, (_, i) => ({ id: `new${i}`, fav: false })),
     ];
     const out = spaceFavourites(stream, (v) => v.fav);
-    expect(out).toHaveLength(20);
-    expect(out.filter((v) => v.fav).map((v) => out.indexOf(v))).toEqual([
-      9, 19,
-    ]);
+    expect(out).toHaveLength(10);
+    expect(out.filter((v) => v.fav).map((v) => out.indexOf(v))).toEqual([4, 9]);
   });
 });
 
 describe("loadFavouriteRewatches", () => {
-  it("offers due favourites from play sessions, a few per channel, not blocked ones", () => {
+  it("offers due favourites from play sessions, however many per channel, not blocked ones", () => {
     const { db, sqlite } = createTestDb();
     const now = Math.floor(Date.now() / 1000);
     const user = db
@@ -153,7 +151,7 @@ describe("loadFavouriteRewatches", () => {
     });
     db.insert(playSessions)
       .values([
-        // Five Drew favourites: only three may come.
+        // Five Drew favourites: all of them come (no per-channel cap).
         ...["d1", "d2", "d3", "d4", "d5"].flatMap((v) => [
           play(v, 30),
           play(v, 10),
@@ -174,7 +172,7 @@ describe("loadFavouriteRewatches", () => {
       excludeVideoIds: new Set(["disliked"]),
       blockedChannelIds: new Set(["UCblocked"]),
     });
-    expect(picks).toHaveLength(3);
+    expect(picks).toHaveLength(5);
     expect(picks.every((p) => p.videoId.startsWith("d"))).toBe(true);
     expect(picks[0]).toMatchObject({
       recommendationReason: { kind: "rewatch" },

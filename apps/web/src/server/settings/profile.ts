@@ -185,7 +185,7 @@ export const appSettingsSchema = z.object({
   includeWatchedInRecommendations: z.boolean().default(false),
   /**
    * With rewatches on: offer only videos you have come back to before, each
-   * when it is due by your own rhythm, one slot in ten
+   * when it is due by your own rhythm, one slot in five
    * (recommendation/favourites.ts). Off: the earlier rewatch mix (any finished
    * video from channels watched most, one slot in four).
    */

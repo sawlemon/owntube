@@ -5,7 +5,7 @@ import { trpc } from "@/trpc/react";
 /**
  * Algorithm setting, under "Include videos I've already watched": with it on,
  * rewatches are only videos you have come back to before, each when it is due
- * by your own rhythm, one slot in ten (server/recommendation/favourites.ts).
+ * by your own rhythm, one slot in five (server/recommendation/favourites.ts).
  * Off brings back the earlier mix. Shown only while rewatches are on.
  */
 export function SmartFavouritesToggle() {
@@ -39,9 +39,9 @@ export function SmartFavouritesToggle() {
         <span className="block text-sm text-[hsl(var(--muted-foreground))]">
           Only bring back videos you've already come back to — songs on repeat,
           the videos you keep rewatching — each when it's due by your own
-          rhythm, about one in ten. Everything else you've watched stays out.
-          Turn off for the earlier mix: any finished video from the channels you
-          watch most, about one in four.
+          rhythm, about one in five (how often you rewatch). Everything else
+          you've watched stays out. Turn off for the earlier mix: any finished
+          video from the channels you watch most, about one in four.
         </span>
       </span>
     </label>

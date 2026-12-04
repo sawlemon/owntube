@@ -711,7 +711,7 @@ async function ensureRecommendationPool(
       blockedChannelIds: blockedRecommendationChannels,
     };
     const diversified = favourites
-      ? // One slot in ten, and none past the fresh picks.
+      ? // One slot in five, and none past the fresh picks.
         interleaveRewatches(
           fresh,
           enrichVideosWithStoredChannelAvatars(
