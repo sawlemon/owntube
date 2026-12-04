@@ -164,6 +164,7 @@ export function useVideoActions({
         utils.feed.home.invalidate(),
         utils.video.related.invalidate(),
         utils.history.list.invalidate(),
+        utils.history.continueWatching.invalidate(),
         // Marking watched dequeues server-side.
         utils.queue.list.invalidate(),
         utils.queue.listDetailed.invalidate(),
@@ -195,7 +196,11 @@ export function useVideoActions({
     onError: (_e, _v, ctx) => {
       if (ctx?.prev) utils.history.progressAll.setData(undefined, ctx.prev);
     },
-    onSuccess: () => utils.history.list.invalidate(),
+    onSuccess: () =>
+      Promise.all([
+        utils.history.list.invalidate(),
+        utils.history.continueWatching.invalidate(),
+      ]),
     onSettled: () => {
       setWatchedOverride(null);
       return utils.history.progressAll.invalidate();

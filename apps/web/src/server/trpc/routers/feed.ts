@@ -292,9 +292,14 @@ async function computeHomeStream(
 function homeStreamCacheKey(
   userId: number,
   region: string,
-  personalizedOnly: boolean,
+  settings: Pick<
+    ReturnType<typeof getUserSettings>,
+    "personalizedFeedOnly" | "includeWatchedInRecommendations"
+  >,
 ): string {
-  return `home-feed:v1:${userId}:${region}:${personalizedOnly ? 1 : 0}`;
+  // The rewatch suffix only when on, so existing rows stay valid.
+  const rewatch = settings.includeWatchedInRecommendations ? ":rw" : "";
+  return `home-feed:v1:${userId}:${region}:${settings.personalizedFeedOnly ? 1 : 0}${rewatch}`;
 }
 
 const homeStreamSchema = z.array(unifiedVideoSchema);
@@ -367,11 +372,7 @@ async function getHomeStream(
   opts: HomeStreamOpts & { cacheOnly?: boolean },
 ): Promise<{ stream: UnifiedVideo[]; coldStart: boolean }> {
   const settings = getUserSettings(db, userId);
-  const key = homeStreamCacheKey(
-    userId,
-    opts.region,
-    settings.personalizedFeedOnly,
-  );
+  const key = homeStreamCacheKey(userId, opts.region, settings);
   const cachedStream = (row: { payloadJson: string } | null | undefined) => {
     const stream = parseHomeStreamRow(row);
     return stream && withCurrentExclusions(db, userId, settings, stream);
@@ -427,11 +428,7 @@ function refreshCandidatesInBackground(
   opts: HomeStreamOpts,
 ): void {
   const settings = getUserSettings(db, userId);
-  const key = homeStreamCacheKey(
-    userId,
-    opts.region,
-    settings.personalizedFeedOnly,
-  );
+  const key = homeStreamCacheKey(userId, opts.region, settings);
   if (homeStreamRefreshInFlight.has(key)) return;
   if (!advancePoolEpoch(userId)) return;
   clearRecommendationCachesForUser(userId);
@@ -460,7 +457,7 @@ export async function materializeHomeFeed(
   if (stream.length > 0) {
     writeCache(
       db,
-      homeStreamCacheKey(userId, opts.region, settings.personalizedFeedOnly),
+      homeStreamCacheKey(userId, opts.region, settings),
       "owntube",
       stream,
       "home",

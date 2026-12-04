@@ -470,6 +470,12 @@ const TAG_SHELF_PAGE = 12;
  */
 const FeedViewContext = createContext<string | undefined>(undefined);
 
+/**
+ * The server view id the last Home mount used. Module state, so it lasts for
+ * the whole page session and a full reload (a new server view) resets it.
+ */
+let lastMountedServerFeedView: string | undefined;
+
 /** The personalized recommendation feed (same source as /recommended). */
 function RecommendedBlockBody({ block }: { block: HomeBlock }) {
   const settings = trpc.settings.get.useQuery();
@@ -577,6 +583,34 @@ function HistoryBlockBody({ block }: { block: HomeBlock }) {
             Math.min(HISTORY_ROW_MAX, n + HISTORY_ROW_STEP),
           );
       }}
+    />
+  );
+}
+
+/** Videos left part-way, newest first; opening one resumes where it stopped. */
+function ContinueBlockBody({ block }: { block: HomeBlock }) {
+  const query = trpc.history.continueWatching.useQuery(
+    { limit: isScrollRow(block) ? 48 : Math.min(48, blockFetchCount(block)) },
+    // Progress is saved while watching without invalidating anything, so a
+    // return to Home reads it again (one indexed history read).
+    { placeholderData: (prev) => prev, refetchOnMount: "always" },
+  );
+  const videos: BlockVideo[] = (query.data ?? []).map((item) => ({
+    videoId: item.videoId,
+    title: item.videoTitle ?? item.videoId,
+    channelId: item.channelId,
+    channelName: item.channelName,
+    channelAvatarUrl: item.channelAvatarUrl,
+    thumbnailUrl: item.thumbnailUrl,
+    durationSeconds:
+      item.videoDurationSeconds > 0 ? item.videoDurationSeconds : undefined,
+  }));
+  return (
+    <VideoBlockBody
+      videos={videos}
+      block={block}
+      surface="history"
+      isLoading={query.isPending}
     />
   );
 }
@@ -879,6 +913,8 @@ function BlockBody({ block }: { block: HomeBlock }) {
       return <ExploreBlockBody block={block} />;
     case "history":
       return <HistoryBlockBody block={block} />;
+    case "continue":
+      return <ContinueBlockBody block={block} />;
     case "queue":
       return <QueueBlockBody block={block} />;
     case "saved":
@@ -1278,6 +1314,7 @@ const ADDABLE_TYPES: Exclude<HomeBlockType, "playlist" | "tag">[] = [
   "recommended",
   "explore",
   "history",
+  "continue",
   "queue",
   "saved",
   "playlists",
@@ -1372,8 +1409,9 @@ function AddBlockMenu({ onAdd }: { onAdd: (block: HomeBlock) => void }) {
       playlistId,
       options: tag ? { [`${TAG_OPTION_PREFIX}${tag}`]: true } : undefined,
       limit: type === "playlists" ? 4 : 8,
-      rows: type === "playlists" ? 1 : 2,
-      layout: "cards",
+      rows: type === "playlists" || type === "continue" ? 1 : 2,
+      // Continue watching reads like YouTube's: one row to swipe through.
+      layout: type === "continue" ? "row" : "cards",
       size: "md",
     });
     setOpen(false);
@@ -1469,9 +1507,17 @@ export function HomeBlocksClient({
   /** The server's view id for this load, matching its Recommended prefetch. */
   feedView?: string;
 }) {
-  const [feedView, setFeedView] = useState(
-    () => initialFeedView ?? crypto.randomUUID(),
+  // The router cache hands a return visit the same rendered page (and view id)
+  // for a few minutes; a view already shown starts a new one, so coming back
+  // to Home brings new picks just as opening /recommended does.
+  const [feedView, setFeedView] = useState(() =>
+    initialFeedView && initialFeedView !== lastMountedServerFeedView
+      ? initialFeedView
+      : crypto.randomUUID(),
   );
+  useEffect(() => {
+    if (initialFeedView) lastMountedServerFeedView = initialFeedView;
+  }, [initialFeedView]);
   const utils = trpc.useUtils();
   const settings = trpc.settings.get.useQuery();
   const update = trpc.settings.update.useMutation({

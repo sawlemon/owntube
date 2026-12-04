@@ -11,6 +11,7 @@ export const HOME_BLOCK_TYPES = [
   "recommended",
   "explore",
   "history",
+  "continue",
   "queue",
   "saved",
   "playlists",
@@ -304,6 +305,7 @@ export const HOME_BLOCK_LABEL: Record<HomeBlockType, string> = {
   recommended: "Recommended",
   explore: "Explore",
   history: "History",
+  continue: "Continue watching",
   queue: "Queue",
   saved: "Saved",
   playlists: "Playlists",
@@ -324,6 +326,7 @@ export function homeBlockHref(block: HomeBlock): string {
     case "explore":
       return "/live";
     case "history":
+    case "continue":
       return "/history";
     case "queue":
       return "/queue";

@@ -21,7 +21,14 @@ export type SearchVideosInput = z.infer<typeof searchVideosInputSchema>;
  * the recommendation engine; trending / search / channel rows leave it unset.
  */
 export const recommendationReasonSchema = z.object({
-  kind: z.enum(["subscription", "channel", "topic", "related", "trending"]),
+  kind: z.enum([
+    "subscription",
+    "channel",
+    "topic",
+    "related",
+    "trending",
+    "rewatch",
+  ]),
   /**
    * Channel the affinity comes from (for `kind: "subscription" | "channel"`),
    * or, for `kind: "related"`, the subscribed channel whose upload seeded it.

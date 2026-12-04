@@ -47,6 +47,7 @@ export function WatchTracker({
       if (variables.completed) {
         onWatchedRef.current?.(variables.videoId);
         void utils.history.list.invalidate();
+        void utils.history.continueWatching.invalidate();
         void utils.history.progressAll.invalidate();
       }
     },

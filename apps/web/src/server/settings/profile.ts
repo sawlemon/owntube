@@ -178,6 +178,12 @@ export const appSettingsSchema = z.object({
    */
   personalizedFeedOnly: z.boolean().default(true),
   /**
+   * Mix videos you finished before back into the Recommended feed, about one
+   * slot in four (recommendation/rewatch.ts). Off by default: the feed is a
+   * discovery surface and leaves out everything in your history.
+   */
+  includeWatchedInRecommendations: z.boolean().default(false),
+  /**
    * Caption language a video starts on when captions are on: "original" (the
    * video's own language) or a BCP-47 tag, falling back to the original when
    * a video lacks it. See lib/caption-default.ts.
@@ -339,6 +345,7 @@ const defaultSettings: AppSettings = {
   blockedRecommendationChannels: [],
   excludeSubscribedFromRecommendations: true,
   personalizedFeedOnly: true,
+  includeWatchedInRecommendations: false,
   sponsorBlockEnabled: true,
   sponsorBlockAutoSkip: true,
   sponsorBlockCategories: DEFAULT_SPONSORBLOCK_CATEGORIES,

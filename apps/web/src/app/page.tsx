@@ -10,6 +10,7 @@ import {
   DEFAULT_HOME_BLOCKS,
   type HomeBlock,
   homeBlockOption,
+  isScrollRow,
 } from "@/lib/home-blocks";
 import { auth } from "@/server/auth";
 import {
@@ -52,6 +53,10 @@ function prefetchBlock(
         page: 1,
         pageSize: Math.min(24, blockFetchCount(block)),
         hideWatched: homeBlockOption(block, "hideCompleted"),
+      });
+    case "continue":
+      return helpers.history.continueWatching.prefetch({
+        limit: isScrollRow(block) ? 48 : Math.min(48, blockFetchCount(block)),
       });
     case "recommended":
       return helpers.feed.home.prefetchInfinite({

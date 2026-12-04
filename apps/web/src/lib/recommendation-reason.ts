@@ -23,5 +23,7 @@ export function formatRecommendationReason(
         : "Related to videos you watched";
     case "trending":
       return "Live now";
+    case "rewatch":
+      return "You've watched this before";
   }
 }

@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gte, inArray } from "drizzle-orm";
 import { logger } from "@/lib/logger";
 import {
   mergeVideosByIdPreferNewer,
@@ -30,6 +30,11 @@ import {
   settlePoolBuild,
 } from "@/server/recommendation/pool-invalidation";
 import { deriveRecommendationReason } from "@/server/recommendation/reason";
+import {
+  interleaveRewatches,
+  loadRewatchCandidates,
+  REWATCH_MIN_GAP_SECONDS,
+} from "@/server/recommendation/rewatch";
 import {
   isLikelyShortVideo,
   isTooOldForRecommendations,
@@ -88,9 +93,10 @@ function recommendationPoolCacheKey(
   },
   excludeSubscribed: boolean,
   personalizedOnly: boolean,
+  includeWatched: boolean,
 ): string {
   const region = opts.region ?? "US";
-  return `${userId}|${region}|${opts.pageSize}|${excludeSubscribed ? "nosubs" : "subs"}|${personalizedOnly ? "ponly" : "blend"}`;
+  return `${userId}|${region}|${opts.pageSize}|${excludeSubscribed ? "nosubs" : "subs"}|${personalizedOnly ? "ponly" : "blend"}|${includeWatched ? "rewatch" : "unseen"}`;
 }
 
 function diversifiedRowToVideo(row: ScoredVideo): UnifiedVideo {
@@ -210,10 +216,10 @@ function isMissingChannelMetaTableError(error: unknown): boolean {
   return msg.toLowerCase().includes("no such table: channel_meta");
 }
 
-export function enrichVideosWithStoredChannelAvatars(
+export function enrichVideosWithStoredChannelAvatars<T extends UnifiedVideo>(
   db: AppDb,
-  videos: UnifiedVideo[],
-): UnifiedVideo[] {
+  videos: T[],
+): T[] {
   const channelIds = Array.from(
     new Set(
       videos
@@ -386,11 +392,13 @@ async function ensureRecommendationPool(
   const flagSettings = getUserSettings(db, userId);
   const excludeSubscribed = flagSettings.excludeSubscribedFromRecommendations;
   const personalizedOnly = flagSettings.personalizedFeedOnly;
+  const includeWatched = flagSettings.includeWatchedInRecommendations;
   const cacheKey = recommendationPoolCacheKey(
     userId,
     opts,
     excludeSubscribed,
     personalizedOnly,
+    includeWatched,
   );
   const now = Date.now();
   const cached = recommendationPoolCache.get(cacheKey);
@@ -409,11 +417,20 @@ async function ensureRecommendationPool(
 
   const stillCurrent = recommendationPoolInvalidation.snapshot(userId);
   const task = (async (): Promise<RecommendationPoolCacheEntry> => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    // With rewatches on, only videos watched in the last couple of days stay
+    // out; older ones may come back, from the candidates or from history.
     const watchedRows = db
       .select({ videoId: watchHistory.videoId })
       .from(watchHistory)
       .where(
-        and(eq(watchHistory.userId, userId), eq(watchHistory.isDeleted, 0)),
+        and(
+          eq(watchHistory.userId, userId),
+          eq(watchHistory.isDeleted, 0),
+          includeWatched
+            ? gte(watchHistory.startedAt, nowSec - REWATCH_MIN_GAP_SECONDS)
+            : undefined,
+        ),
       )
       .limit(10_000)
       .all();
@@ -445,7 +462,6 @@ async function ensureRecommendationPool(
       tasteKeywords: userSettings.tasteKeywords,
     });
 
-    const nowSec = Math.floor(Date.now() / 1000);
     // Subscriptions are the centre of the home feed: they seed related
     // expansion, form their own taste centroid and count as interest channels.
     const allSubscribedChannelIds = getSubscribedChannelIds(db, userId);
@@ -669,10 +685,24 @@ async function ensureRecommendationPool(
 
     /** Larger pool so pagination lasts longer before hasMore ends. */
     const poolSize = Math.min(360, scored.length);
-    const diversified = maximalMarginalRelevance(
-      scored.slice(0, poolSize),
-      poolSize,
-    );
+    const fresh = maximalMarginalRelevance(scored.slice(0, poolSize), poolSize);
+    const diversified = includeWatched
+      ? interleaveRewatches(
+          fresh,
+          enrichVideosWithStoredChannelAvatars(
+            db,
+            loadRewatchCandidates(db, userId, {
+              nowSec,
+              excludeVideoIds: new Set([
+                ...signals.dislikedVideoIds,
+                ...getCollectedVideoIds(db, userId),
+                ...ignoredVideoIds,
+              ]),
+              blockedChannelIds: blockedRecommendationChannels,
+            }),
+          ),
+        )
+      : fresh;
 
     if (recommendationDebugEnabled()) {
       const sourceKind = (s?: string): string => {

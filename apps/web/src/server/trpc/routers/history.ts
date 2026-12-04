@@ -1,7 +1,9 @@
-import { and, desc, eq, like, or } from "drizzle-orm";
+import { and, desc, eq, gt, like, or } from "drizzle-orm";
 import { z } from "zod";
+import { isContinueWatching } from "@/lib/continue-watching";
 import { fetchVideoSummaries } from "@/server/catalog";
 import { readChannelMetaByIds } from "@/server/channel-meta/store";
+import type { AppDb } from "@/server/db/client";
 import { watchHistory } from "@/server/db/schema";
 import { fireHooks } from "@/server/hooks/run-hooks";
 import { removeWatchedFromQueue } from "@/server/queue/remove-watched";
@@ -50,6 +52,73 @@ const historyPageInputSchema = z.object({
 
 function nowUnix(): number {
   return Math.floor(Date.now() / 1000);
+}
+
+/** Recent unfinished rows scanned for Continue watching. */
+const CONTINUE_SCAN = 200;
+
+const historyRowColumns = {
+  id: watchHistory.id,
+  videoId: watchHistory.videoId,
+  channelId: watchHistory.channelId,
+  startedAt: watchHistory.startedAt,
+  durationWatched: watchHistory.durationWatched,
+  positionSeconds: watchHistory.positionSeconds,
+  videoDurationSeconds: watchHistory.videoDurationSeconds,
+  completed: watchHistory.completed,
+  videoTitle: watchHistory.videoTitle,
+  channelName: watchHistory.channelName,
+};
+
+type HistoryRow = {
+  id: number;
+  videoId: string;
+  channelId: string;
+  startedAt: number;
+  durationWatched: number;
+  positionSeconds: number;
+  videoDurationSeconds: number;
+  completed: number;
+  videoTitle: string | null;
+  channelName: string | null;
+};
+
+/** Adds titles, thumbnails and channel avatars to history rows for display. */
+async function enrichHistoryRows(db: AppDb, rows: HistoryRow[]) {
+  // Channel avatars come from the local channel_meta cache in one read.
+  const metaById = readChannelMetaByIds(db, [
+    ...new Set(rows.map((r) => r.channelId)),
+  ]);
+  // Rows from before titles were stored: one batch call for all of them.
+  const byId = await fetchVideoSummaries(
+    rows.filter((r) => !r.videoTitle).map((r) => r.videoId),
+  ).catch(() => new Map());
+  return rows.map((row) => {
+    const meta = metaById.get(row.channelId);
+    const channelAvatarUrl = meta?.avatarUrl ?? undefined;
+    // A row without a denormalized name (older rows) borrows the cached
+    // channel name. Never the channel id: clients print this under the title.
+    const cachedChannelName = row.channelName ?? meta?.channelName;
+    // Rows written since titles were denormalized need no upstream call;
+    // the client derives the thumbnail from videoId.
+    if (row.videoTitle) {
+      return {
+        ...row,
+        videoTitle: row.videoTitle,
+        thumbnailUrl: undefined as string | undefined,
+        channelName: cachedChannelName,
+        channelAvatarUrl,
+      };
+    }
+    const v = byId.get(row.videoId);
+    return {
+      ...row,
+      videoTitle: v?.title ?? row.videoId,
+      thumbnailUrl: v?.thumbnailUrl as string | undefined,
+      channelName: v?.channelName ?? cachedChannelName,
+      channelAvatarUrl: v?.channelAvatarUrl ?? channelAvatarUrl,
+    };
+  });
 }
 
 export const historyRouter = router({
@@ -219,58 +288,42 @@ export const historyRouter = router({
           )
         : baseWhere;
       const rows = ctx.db
-        .select({
-          id: watchHistory.id,
-          videoId: watchHistory.videoId,
-          channelId: watchHistory.channelId,
-          startedAt: watchHistory.startedAt,
-          durationWatched: watchHistory.durationWatched,
-          videoDurationSeconds: watchHistory.videoDurationSeconds,
-          completed: watchHistory.completed,
-          videoTitle: watchHistory.videoTitle,
-          channelName: watchHistory.channelName,
-        })
+        .select(historyRowColumns)
         .from(watchHistory)
         .where(where)
         .orderBy(desc(watchHistory.startedAt))
         .limit(input.pageSize)
         .offset(offset)
         .all();
-      // Channel avatars come from the local channel_meta cache in one read.
-      const metaById = readChannelMetaByIds(ctx.db, [
-        ...new Set(rows.map((r) => r.channelId)),
-      ]);
-      // Rows from before titles were stored: one batch call for all of them.
-      const byId = await fetchVideoSummaries(
-        rows.filter((r) => !r.videoTitle).map((r) => r.videoId),
-      ).catch(() => new Map());
-      const enriched = rows.map((row) => {
-        const meta = metaById.get(row.channelId);
-        const channelAvatarUrl = meta?.avatarUrl ?? undefined;
-        // A row without a denormalized name (older rows) borrows the cached
-        // channel name. Never the channel id: clients print this under the title.
-        const cachedChannelName = row.channelName ?? meta?.channelName;
-        // Rows written since titles were denormalized need no upstream call;
-        // the client derives the thumbnail from videoId.
-        if (row.videoTitle) {
-          return {
-            ...row,
-            videoTitle: row.videoTitle,
-            thumbnailUrl: undefined as string | undefined,
-            channelName: cachedChannelName,
-            channelAvatarUrl,
-          };
-        }
-        const v = byId.get(row.videoId);
-        return {
-          ...row,
-          videoTitle: v?.title ?? row.videoId,
-          thumbnailUrl: v?.thumbnailUrl as string | undefined,
-          channelName: v?.channelName ?? cachedChannelName,
-          channelAvatarUrl: v?.channelAvatarUrl ?? channelAvatarUrl,
-        };
-      });
-      return enriched;
+      return enrichHistoryRows(ctx.db, rows);
+    }),
+  /**
+   * Videos left part-way, newest first, for the home Continue watching block.
+   * Same rule as the TV's row (isContinueWatching); marking a video watched or
+   * clearing its progress takes it off.
+   */
+  continueWatching: protectedProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(100).default(24) }))
+    .query(async ({ ctx, input }) => {
+      const rows = ctx.db
+        .select(historyRowColumns)
+        .from(watchHistory)
+        .where(
+          and(
+            eq(watchHistory.userId, ctx.userId),
+            eq(watchHistory.isDeleted, 0),
+            eq(watchHistory.completed, 0),
+            eq(watchHistory.isShort, 0),
+            gt(watchHistory.positionSeconds, 0),
+            gt(watchHistory.videoDurationSeconds, 0),
+          ),
+        )
+        .orderBy(desc(watchHistory.startedAt))
+        .limit(CONTINUE_SCAN)
+        .all()
+        .filter(isContinueWatching)
+        .slice(0, input.limit);
+      return enrichHistoryRows(ctx.db, rows);
     }),
   /**
    * Forget where a video was left off, keeping the entry itself. The TV's

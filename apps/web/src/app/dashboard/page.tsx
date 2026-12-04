@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ExcludeSubscribedToggle } from "@/components/dashboard/exclude-subscribed-toggle";
+import { IncludeWatchedToggle } from "@/components/dashboard/include-watched-toggle";
 import { PersonalizedFeedOnlyToggle } from "@/components/dashboard/personalized-feed-only-toggle";
 import { PageHeader } from "@/components/layout/page-header";
 import { watchHref } from "@/lib/yt-routes";
@@ -49,6 +50,8 @@ function reasonLabel(
       return "Related to a watch";
     case "trending":
       return "Live";
+    case "rewatch":
+      return "Watch again";
     default:
       return null;
   }
@@ -124,12 +127,13 @@ export default async function DashboardPage() {
         </div>
         <ExcludeSubscribedToggle />
         <PersonalizedFeedOnlyToggle />
+        <IncludeWatchedToggle />
         <p className="text-sm text-[hsl(var(--muted-foreground))]">
           Recommendations are a discovery surface: videos already in your
-          history, queue, saved list, or playlists stay out of the feed. They
-          still shape it, though — queuing, saving, or filing a video into a
-          playlist teaches the recommender to surface more like it from channels
-          you don't yet follow.
+          history (unless rewatches are on), queue, saved list, or playlists
+          stay out of the feed. They still shape it, though — queuing, saving,
+          or filing a video into a playlist teaches the recommender to surface
+          more like it from channels you don't yet follow.
         </p>
       </section>
 

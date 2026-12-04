@@ -203,6 +203,9 @@ export function HomeBlockRow({
           channelAvatarUrl: row.channelAvatarUrl,
           durationSeconds: row.videoDurationSeconds || undefined,
         }));
+      case "continue":
+        // The TV Home has its own Continue watching row.
+        return [];
       case "queue":
         return libraryRows(queue.data);
       case "saved":

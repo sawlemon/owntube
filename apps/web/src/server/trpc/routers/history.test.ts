@@ -43,6 +43,59 @@ describe("historyRouter", () => {
     sqlite.close();
   });
 
+  it("continueWatching lists videos left part-way, newest first", async () => {
+    const { db, sqlite } = createTestDb();
+    const now = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "history-continue@example.com",
+        passwordHash: "x",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: users.id })
+      .get();
+    const row = (
+      videoId: string,
+      positionSeconds: number,
+      extra: Partial<typeof watchHistory.$inferInsert> = {},
+    ) => ({
+      userId: user.id,
+      videoId,
+      channelId: "UC1",
+      startedAt: now - 100,
+      positionSeconds,
+      videoDurationSeconds: 1000,
+      videoTitle: `Video ${videoId}`,
+      createdAt: now,
+      ...extra,
+    });
+    db.insert(watchHistory)
+      .values([
+        row("halfway0001", 500),
+        row("newerhalf01", 300, { startedAt: now - 10 }),
+        row("barelyseen1", 20),
+        row("nearlydone1", 950),
+        row("finishedvid", 500, { completed: 1 }),
+        row("ashortvideo", 30, { isShort: 1, videoDurationSeconds: 60 }),
+        row("nolength001", 500, { videoDurationSeconds: 0 }),
+        row("deletedvid1", 500, { isDeleted: 1 }),
+      ])
+      .run();
+
+    const caller = appRouter.createCaller({ db, userId: user.id });
+    const list = await caller.history.continueWatching({ limit: 24 });
+    expect(list.map((v) => v.videoId)).toEqual(["newerhalf01", "halfway0001"]);
+    expect(list[0]?.videoTitle).toBe("Video newerhalf01");
+
+    // Clearing the progress takes it off, as on the TV.
+    await caller.history.clearProgress({ videoId: "newerhalf01" });
+    const after = await caller.history.continueWatching({ limit: 24 });
+    expect(after.map((v) => v.videoId)).toEqual(["halfway0001"]);
+    sqlite.close();
+  });
+
   it("writes and lists history entries", async () => {
     const { db, sqlite } = createTestDb();
     const now = Math.floor(Date.now() / 1000);
