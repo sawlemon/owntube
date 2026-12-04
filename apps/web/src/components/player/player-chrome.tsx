@@ -1108,6 +1108,7 @@ export function PlayerChrome({
                 <div className="relative hidden sm:block">
                   <button
                     type="button"
+                    data-settings-toggle
                     onClick={() => onSettingsOpenChange(!settingsOpen)}
                     className={cn(
                       "flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15",

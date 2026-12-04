@@ -74,12 +74,28 @@ export function SettingsMenu({
   const [view, setView] = useState<SettingsView>("root");
   const statsOn = useStatsForNerds((st) => st.on);
   const toggleStats = useStatsForNerds((st) => st.toggle);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // The popover closes on a press anywhere else, as on YouTube. The gear
+  // toggles it itself, and the video surface closes it without pausing
+  // (player-chrome's surface click), so both are left to their own handlers.
+  useEffect(() => {
+    if (variant !== "popover") return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (rootRef.current?.contains(target)) return;
+      if (target?.closest("[data-settings-toggle], [data-tap-surface]")) return;
+      onClose();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [variant, onClose]);
   useEffect(() => {
     if (audio.kind === "none" && view === "audio") setView("root");
     if (captions.kind === "none" && view === "captions") setView("root");
   }, [audio.kind, captions.kind, view]);
   return (
     <div
+      ref={rootRef}
       className={
         variant === "embedded"
           ? "w-full overflow-hidden text-sm"
