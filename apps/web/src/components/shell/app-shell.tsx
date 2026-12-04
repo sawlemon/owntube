@@ -9,6 +9,7 @@ import { ShellSidebar } from "@/components/shell/shell-sidebar";
 import { ShellTopbar } from "@/components/shell/shell-topbar";
 import { isKidsPath } from "@/lib/kids-routes";
 import { isMusicPath } from "@/lib/music-routes";
+import { SIDEBAR_COOKIE } from "@/lib/sidebar-state";
 import { cn } from "@/lib/utils";
 
 type AppShellProps = {
@@ -23,11 +24,20 @@ type AppShellProps = {
   nativeApp?: boolean;
   /** Inside the Kids or Music app: no OwnTube chrome on any page. */
   standalone?: boolean;
+  /** The desktop sidebar's saved state (SIDEBAR_COOKIE), read by the layout. */
+  initialSidebarOpen?: boolean;
 };
 
-function readDesktopSidebarDefault(): boolean {
+function isDesktop(): boolean {
   if (typeof window === "undefined") return false;
   return window.matchMedia("(min-width: 901px)").matches;
+}
+
+/** Remembers a desktop open/close; the sidebar is hidden below 901px anyway. */
+function saveSidebarState(open: boolean): void {
+  if (!isDesktop()) return;
+  // biome-ignore lint/suspicious/noDocumentCookie: a plain cookie the server layout reads on the next request.
+  document.cookie = `${SIDEBAR_COOKIE}=${open ? "open" : "closed"}; path=/; max-age=31536000; samesite=lax`;
 }
 
 export function AppShell({
@@ -37,6 +47,7 @@ export function AppShell({
   isLoggedIn,
   nativeApp = false,
   standalone = false,
+  initialSidebarOpen = true,
 }: AppShellProps) {
   const pathname = usePathname();
   const isShortsRoute =
@@ -44,18 +55,24 @@ export function AppShell({
   // Kids and Music draw their own chrome (components/kids, components/music-app).
   const bare =
     nativeApp || standalone || isKidsPath(pathname) || isMusicPath(pathname);
-  // Start open (the desktop default) so the SSR HTML paints at the final content
-  // width. Otherwise the server renders the sidebar collapsed, the browser
-  // paints the content column full-width, then the client opens the sidebar and
-  // the column (and the watch player/poster inside it) snaps ~¾×228px narrower
-  // on load. The sidebar is display:none below 901px, so an initial `open` is a
-  // no-op on mobile; the effect reconciles the real value after mount.
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const close = useCallback(() => setSidebarOpen(false), []);
-  const toggleSidebar = useCallback(() => setSidebarOpen((open) => !open), []);
+  // Start from the saved desktop state (open when none) so the SSR HTML paints
+  // at the final content width; opening or closing it after hydration would
+  // snap the content column (and the watch player inside it) by ~228px. The
+  // sidebar is display:none below 901px, so the effect closes it there.
+  const [sidebarOpen, setSidebarOpen] = useState(initialSidebarOpen);
+  const close = useCallback(() => {
+    setSidebarOpen(false);
+    saveSidebarState(false);
+  }, []);
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((open) => {
+      saveSidebarState(!open);
+      return !open;
+    });
+  }, []);
 
   useEffect(() => {
-    setSidebarOpen(readDesktopSidebarDefault());
+    if (!isDesktop()) setSidebarOpen(false);
   }, []);
 
   return (

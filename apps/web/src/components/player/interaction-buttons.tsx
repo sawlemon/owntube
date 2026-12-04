@@ -21,6 +21,7 @@ import {
 } from "@/components/videos/video-actions-menu";
 import { saveMembershipLabel } from "@/lib/save-membership";
 import { cn } from "@/lib/utils";
+import { formatCompactCount } from "@/lib/video-display";
 import { useMemoComposerStore } from "@/stores/memo-composer-store";
 import { trpc } from "@/trpc/react";
 
@@ -31,10 +32,13 @@ type InteractionButtonsProps = {
   title: string;
   thumbnailUrl?: string;
   isAuthenticated: boolean;
+  /** Shown beside the like glyph, as on YouTube. */
+  likeCount?: number;
 };
 
+/** YouTube's proportions: 40px pills with 24px glyphs. */
 const pillBase =
-  "flex h-9 items-center gap-2 text-sm font-semibold transition active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50";
+  "flex h-10 items-center gap-2 text-sm font-medium transition active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50";
 
 function pillTone(active: boolean) {
   // App-wide active rule: neutral surface with a brand tint + filled glyph.
@@ -55,7 +59,7 @@ function Glyph({
       className={cn(active ? "animate-[ot-pop_250ms_ease-out]" : "")}
       aria-hidden="true"
     >
-      <VideoActionGlyph id={id} active={active} />
+      <VideoActionGlyph id={id} active={active} className="h-6 w-6" />
     </span>
   );
 }
@@ -73,6 +77,7 @@ export function InteractionButtons({
   title,
   thumbnailUrl,
   isAuthenticated,
+  likeCount,
 }: InteractionButtonsProps) {
   // "Unsubscribe" lives in the kebab menu (not a visible button next to the
   // channel) so it can't be hit by accident; Subscribe for new channels stays
@@ -170,7 +175,8 @@ export function InteractionButtons({
     );
   };
 
-  // Either-or verbs share one segmented pill; the glyphs read without labels.
+  // Either-or verbs share one segmented pill, like carrying YouTube's count.
+  const likes = formatCompactCount(likeCount);
   const reaction = (id: "like" | "dislike") => {
     const active = isVideoActionActive(id, actions.state);
     return (
@@ -178,7 +184,7 @@ export function InteractionButtons({
         type="button"
         className={cn(
           pillBase,
-          id === "like" ? "pl-3 pr-2.5" : "pl-2.5 pr-3",
+          id === "like" ? "pl-4 pr-3.5" : "pl-3.5 pr-4",
           pillTone(active),
         )}
         disabled={disabled}
@@ -188,6 +194,7 @@ export function InteractionButtons({
         onClick={() => actions.runAction(id)}
       >
         <Glyph id={id} active={active} />
+        {id === "like" && likes ? <span>{likes}</span> : null}
       </button>
     );
   };
@@ -239,7 +246,11 @@ export function InteractionButtons({
       {isAuthenticated ? (
         <button
           type="button"
-          className={cn(pillBase, "rounded-full px-3", pillTone(memoOpen))}
+          className={cn(
+            pillBase,
+            "w-10 justify-center rounded-full",
+            pillTone(memoOpen),
+          )}
           title={memoOpen ? "Close memo" : "Add memo"}
           aria-label={memoOpen ? "Close memo" : "Add memo"}
           aria-pressed={memoOpen}
@@ -261,7 +272,7 @@ export function InteractionButtons({
             closeMemo();
           }}
         >
-          <MemoIcon />
+          <MemoIcon className="h-6 w-6" />
         </button>
       ) : null}
       <ShareDialog
@@ -277,6 +288,7 @@ export function InteractionButtons({
         thumbnailUrl={thumbnailUrl}
         surface="watch"
         alwaysVisible
+        triggerClassName="h-10 w-10 bg-[hsl(var(--muted)_/_0.6)] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
         // These are this row's own controls; Share lives in the menu.
         visibleActions={[
           "like",

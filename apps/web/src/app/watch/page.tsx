@@ -470,6 +470,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                       title={detail.title}
                       thumbnailUrl={poster ?? undefined}
                       isAuthenticated={isAuthed}
+                      likeCount={detail.likeCount}
                     />
                   ) : null}
                 </div>

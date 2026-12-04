@@ -49,6 +49,8 @@ type VideoActionsMenuProps = {
   className?: string;
   /** Skip the hover-reveal treatment (watch page, standalone rows). */
   alwaysVisible?: boolean;
+  /** Extra classes for the ⋯ button (the watch row sizes it like its pills). */
+  triggerClassName?: string;
   /**
    * Actions the host surface already presents as its own controls (watch-page
    * pills, a row's remove ✕) — omitted from the menu so nothing repeats.
@@ -290,6 +292,7 @@ export function VideoActionsMenu({
   className,
   alwaysVisible = false,
   visibleActions,
+  triggerClassName,
 }: VideoActionsMenuProps) {
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -496,6 +499,7 @@ export function VideoActionsMenu({
           "h-8 w-8 rounded-full text-[hsl(var(--muted-foreground))] opacity-100 transition-opacity duration-200 hover:bg-[hsl(var(--muted)_/_0.65)] hover:text-[hsl(var(--foreground))] focus-visible:opacity-100 data-[state=open]:opacity-100",
           !alwaysVisible &&
             "[@media(hover:hover)]:opacity-0 group-hover:opacity-100",
+          triggerClassName,
         )}
         aria-label="Video options"
         aria-haspopup="menu"

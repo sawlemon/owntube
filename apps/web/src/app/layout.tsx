@@ -1,7 +1,7 @@
 import { createServerSideHelpers } from "@trpc/react-query/server";
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 import superjson from "superjson";
 import { Providers } from "@/app/providers";
@@ -14,6 +14,7 @@ import { MobileAccountMenu } from "@/components/shell/mobile-account-menu";
 import { UiScale } from "@/components/shell/ui-scale";
 import { FAVICON_VERSION } from "@/lib/favicon";
 import { isNativeAppUserAgent, variantAppOf } from "@/lib/native-app";
+import { SIDEBAR_COOKIE } from "@/lib/sidebar-state";
 import { auth } from "@/server/auth";
 import { createTRPCContext } from "@/server/trpc/context";
 import { appRouter } from "@/server/trpc/root";
@@ -75,6 +76,9 @@ export default async function RootLayout({
   // The Kids and Music apps show their own pages only (sign-in included),
   // without OwnTube's chrome.
   const variantApp = variantAppOf(userAgent);
+  // The desktop sidebar's last state, so the first render already has it
+  // (components/shell/app-shell.tsx writes the cookie).
+  const sidebarOpen = (await cookies()).get(SIDEBAR_COOKIE)?.value !== "closed";
 
   // Hydrate the app-shell queries once, app-wide, so the sidebar subscriptions
   // and settings don't re-fetch on every page load (they fired on every route
@@ -113,6 +117,7 @@ export default async function RootLayout({
             isLoggedIn={isLoggedIn}
             nativeApp={nativeApp}
             standalone={variantApp !== null}
+            initialSidebarOpen={sidebarOpen}
             topbarRight={<UserNav />}
             bottomNavAccount={<MobileAccountMenu />}
           >
