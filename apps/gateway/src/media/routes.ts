@@ -13,6 +13,7 @@ import type {
   VideoTrack,
 } from "@owntube/playback/tracks";
 import { type Context, Hono } from "hono";
+import { selectDashFamily } from "./dash-family.ts";
 import {
   findTrack,
   type PlaybackSession,
@@ -121,6 +122,13 @@ export function mediaRoutes(
       );
     }
     const presentation = selectTracks(session.sources.presentation, c);
+    const dashTarget = c.req.query("dashTarget");
+    if (type === "application/dash+xml" && dashTarget) {
+      const height = dashTarget === "best" ? Infinity : Number(dashTarget);
+      if (height > 0) {
+        presentation.video = selectDashFamily(presentation.video, height);
+      }
+    }
     if (presentation.video.length === 0 || presentation.audio.length === 0)
       return c.text("no playable tracks", 404);
     return c.body(write(session, presentation), 200, {

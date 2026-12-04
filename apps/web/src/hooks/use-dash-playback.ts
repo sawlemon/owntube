@@ -574,27 +574,27 @@ export function useDashPlayback(
   };
 }
 
-/**
- * Pick the best video codec family this browser can MSE-decode, best ladder
- * first: VP9 covers YouTube's full ladder to 2160p on virtually every video;
- * AV1 is denser but only present on some videos; AVC caps at 1080p.
- * `null` means "no MSE here" — stay on the native-HLS path.
- */
-export function pickDashVideoFamily(): "vp9" | "av01" | "avc" | null {
-  if (typeof window === "undefined") return null;
+/** Codec families the browser can use for DASH, before choosing a ladder. */
+export function supportedDashVideoFamilies(): ("vp9" | "av01" | "avc")[] {
+  const families: ("vp9" | "av01" | "avc")[] = [];
+  if (typeof window === "undefined") return families;
   const w = window as unknown as {
     MediaSource?: IsTypeSupported;
     ManagedMediaSource?: IsTypeSupported;
   };
   const ms = w.MediaSource ?? w.ManagedMediaSource;
-  if (!ms?.isTypeSupported) return null;
+  if (!ms?.isTypeSupported) return families;
   if (
     ms.isTypeSupported('video/webm; codecs="vp09.00.50.08"') ||
     ms.isTypeSupported('video/webm; codecs="vp9"')
   ) {
-    return "vp9";
+    families.push("vp9");
   }
-  if (ms.isTypeSupported('video/mp4; codecs="av01.0.08M.08"')) return "av01";
-  if (ms.isTypeSupported('video/mp4; codecs="avc1.640028"')) return "avc";
-  return null;
+  if (ms.isTypeSupported('video/mp4; codecs="av01.0.08M.08"')) {
+    families.push("av01");
+  }
+  if (ms.isTypeSupported('video/mp4; codecs="avc1.640028"')) {
+    families.push("avc");
+  }
+  return families;
 }

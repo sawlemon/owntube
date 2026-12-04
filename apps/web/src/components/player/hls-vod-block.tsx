@@ -20,7 +20,7 @@ import { readEngineStats } from "@/components/player/player-stats";
 import type { SponsorBlockChromeProps } from "@/components/player/player-types";
 import { useBackgroundPlayback } from "@/hooks/use-background-playback";
 import {
-  pickDashVideoFamily,
+  supportedDashVideoFamilies,
   useDashPlayback,
 } from "@/hooks/use-dash-playback";
 import { useHlsVodPlayback } from "@/hooks/use-hls-vod-playback";
@@ -165,12 +165,26 @@ export function HlsVodBlock({
       setDashDecision({ key: reactKey, src: null });
       return;
     }
-    const family = pickDashVideoFamily();
+    const families = supportedDashVideoFamilies();
+    // Fullscreen-auto-best needs a ladder that still has the highest rung.
+    const target = fullscreenAutoBestQuality
+      ? "best"
+      : (defaultQualityHeightCap ?? "best");
     setDashDecision({
       key: reactKey,
-      src: family ? `${dash}&family=${family}` : null,
+      src: families.length
+        ? `${dash}&family=${families.join(",")}&dashTarget=${target}`
+        : null,
     });
-  }, [dash, reactKey, shortsMode, dashFailed, dvr]);
+  }, [
+    dash,
+    reactKey,
+    shortsMode,
+    dashFailed,
+    dvr,
+    defaultQualityHeightCap,
+    fullscreenAutoBestQuality,
+  ]);
   const decided = dashDecision?.key === reactKey;
   const dashSrc = decided ? dashDecision.src : null;
 
