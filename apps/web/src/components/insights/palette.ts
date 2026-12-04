@@ -27,6 +27,16 @@ const MODES: Record<string, string> = {
   off: "#64748b", // slate
 };
 
+/**
+ * The AI summary's mood: hyperfixation is the Comfort hue and exploring the
+ * Explore hue, so the chip matches the Home mode colours; mixed is neutral.
+ */
+export function moodColour(mood: string): string {
+  if (mood === "hyperfixation") return MODES.comfort ?? PALETTE.neutral;
+  if (mood === "exploring") return MODES.explore ?? PALETTE.neutral;
+  return PALETTE.neutral;
+}
+
 const DEVICES: Record<string, string> = {
   phone: "#0891b2", // cyan
   tablet: "#6366f1", // indigo

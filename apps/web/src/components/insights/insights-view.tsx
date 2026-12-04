@@ -12,6 +12,11 @@ import { GapHistogram } from "@/components/insights/gap-histogram";
 import { Heatmap } from "@/components/insights/heatmap";
 import { RangePicker } from "@/components/insights/range-picker";
 import { Section } from "@/components/insights/section";
+import {
+  SummaryCard,
+  SummarySkeleton,
+  TabNote,
+} from "@/components/insights/summary-card";
 import { panelDomId, TabBar, tabDomId } from "@/components/insights/tab-bar";
 import { TooltipProvider } from "@/components/insights/tooltip";
 import {
@@ -179,6 +184,40 @@ export function InsightsView() {
     window.history.replaceState(null, "", url);
   }, []);
 
+  // The AI summary is its own query: the charts never wait on it, and it is
+  // hidden when there is none (no model set up, or it failed).
+  const utils = trpc.useUtils();
+  const summaryInput = useMemo(
+    () => ({ timeZone: timeZone ?? "UTC", sinceMs }),
+    [timeZone, sinceMs],
+  );
+  const summaryQuery = trpc.playSessions.insightsSummary.useQuery(
+    summaryInput,
+    {
+      enabled: timeZone !== null,
+      // The server keeps one a day; asking again is the Refresh button's job.
+      staleTime: 30 * 60_000,
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshSummary = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const fresh = await utils.playSessions.insightsSummary.fetch(
+        { ...summaryInput, refresh: true },
+        { staleTime: 0 },
+      );
+      utils.playSessions.insightsSummary.setData(summaryInput, fresh);
+    } catch {
+      // Keep the summary on screen.
+    } finally {
+      setRefreshing(false);
+    }
+  }, [utils, summaryInput]);
+  const summary = summaryQuery.data ?? null;
+
   const data = query.data;
   const updating = query.isFetching && query.isPlaceholderData;
 
@@ -201,6 +240,16 @@ export function InsightsView() {
           <RangePicker value={range} onChange={setRange} />
         </div>
 
+        {data && data.totals.plays === 0 ? null : summaryQuery.isLoading ? (
+          <SummarySkeleton />
+        ) : summary ? (
+          <SummaryCard
+            summary={summary}
+            refreshing={refreshing}
+            onRefresh={refreshSummary}
+          />
+        ) : null}
+
         {query.isError ? (
           <p className="text-sm text-[hsl(var(--destructive))]">
             Couldn't load your watching just now. Try again in a moment.
@@ -220,7 +269,10 @@ export function InsightsView() {
               ) : data.totals.plays === 0 ? (
                 <Empty range={range} />
               ) : (
-                <Panel tab={tab} data={data} />
+                <div className="space-y-4">
+                  <TabNote summary={summary} tab={tab} />
+                  <Panel tab={tab} data={data} />
+                </div>
               )}
             </div>
             {data && data.totals.plays > 0 ? (

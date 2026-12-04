@@ -1,7 +1,12 @@
 import { and, asc, count, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { AppDb } from "@/server/db/client";
 import { playSessions } from "@/server/db/schema";
 import { computeInsights } from "@/server/play-sessions/insights";
+import {
+  insightsSummaryFor,
+  rangeInfo,
+} from "@/server/play-sessions/insights-summary";
 import {
   exportPlaySessions,
   playSessionInputSchema,
@@ -9,6 +14,49 @@ import {
 } from "@/server/play-sessions/store";
 import { homeModeState } from "@/server/recommendation/home-mode";
 import { protectedProcedure, router } from "@/server/trpc/init";
+
+const insightsInput = z.object({
+  timeZone: z.string().max(64),
+  sinceMs: z.number().int().nonnegative().optional(),
+});
+
+function insightsFor(
+  db: AppDb,
+  userId: number,
+  input: z.infer<typeof insightsInput>,
+  nowMs: number,
+) {
+  const rows = db
+    .select({
+      videoId: playSessions.videoId,
+      channelId: playSessions.channelId,
+      videoTitle: playSessions.videoTitle,
+      channelName: playSessions.channelName,
+      startedAtMs: playSessions.startedAtMs,
+      watchedSeconds: playSessions.watchedSeconds,
+      playWallSeconds: playSessions.playWallSeconds,
+      completed: playSessions.completed,
+      deviceClass: playSessions.deviceClass,
+      source: playSessions.source,
+      homeMode: playSessions.homeMode,
+    })
+    .from(playSessions)
+    .where(
+      and(
+        eq(playSessions.userId, userId),
+        input.sinceMs === undefined
+          ? undefined
+          : gte(playSessions.startedAtMs, input.sinceMs),
+      ),
+    )
+    .orderBy(asc(playSessions.startedAtMs))
+    .all();
+  return computeInsights(rows, {
+    timeZone: input.timeZone,
+    nowMs,
+    sinceMs: input.sinceMs,
+  });
+}
 
 export const playSessionsRouter = router({
   /** The player's recorder: cumulative totals for one sitting. */
@@ -59,43 +107,36 @@ export const playSessionsRouter = router({
    * only the plays that began at or after `sinceMs`.
    */
   insights: protectedProcedure
-    .input(
-      z.object({
-        timeZone: z.string().max(64),
-        sinceMs: z.number().int().nonnegative().optional(),
-      }),
-    )
+    .input(insightsInput)
+    .query(({ ctx, input }) =>
+      insightsFor(ctx.db, ctx.userId, input, Date.now()),
+    ),
+
+  /**
+   * A few sentences about the same range, written by the chat model. A query of
+   * its own so the charts never wait on it. Null when no model is set up or it
+   * fails; once a day per range unless `refresh` asks again.
+   */
+  insightsSummary: protectedProcedure
+    .input(insightsInput.extend({ refresh: z.boolean().optional() }))
     .query(({ ctx, input }) => {
-      const rows = ctx.db
-        .select({
-          videoId: playSessions.videoId,
-          channelId: playSessions.channelId,
-          videoTitle: playSessions.videoTitle,
-          channelName: playSessions.channelName,
-          startedAtMs: playSessions.startedAtMs,
-          watchedSeconds: playSessions.watchedSeconds,
-          playWallSeconds: playSessions.playWallSeconds,
-          completed: playSessions.completed,
-          deviceClass: playSessions.deviceClass,
-          source: playSessions.source,
-          homeMode: playSessions.homeMode,
-        })
-        .from(playSessions)
-        .where(
-          and(
-            eq(playSessions.userId, ctx.userId),
-            input.sinceMs === undefined
-              ? undefined
-              : gte(playSessions.startedAtMs, input.sinceMs),
-          ),
-        )
-        .orderBy(asc(playSessions.startedAtMs))
-        .all();
-      return computeInsights(rows, {
-        timeZone: input.timeZone,
-        nowMs: Date.now(),
-        sinceMs: input.sinceMs,
-      });
+      const nowMs = Date.now();
+      const range = rangeInfo(input.sinceMs, input.timeZone, nowMs);
+      return insightsSummaryFor(
+        {
+          userId: ctx.userId,
+          rangeKey: range.rangeKey,
+          day: range.day,
+          refresh: input.refresh,
+        },
+        () => {
+          const insights = insightsFor(ctx.db, ctx.userId, input, nowMs);
+          return insights.totals.plays > 0
+            ? { insights, rangeLabel: range.rangeLabel }
+            : null;
+        },
+        { nowMs },
+      );
     }),
 
   /** Every recorded sitting, for downloading and analysing elsewhere. */
