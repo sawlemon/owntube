@@ -1,13 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { PlayerAdapter } from "@/components/player/player-types";
 import { useRemotePlayback } from "@/hooks/use-remote-playback";
-import {
-  attachPeakLimiter,
-  resumePeakLimiter,
-  suspendPeakLimiter,
-} from "@/lib/audio-peak-limiter";
 import { volumeGainFor } from "@/lib/player-volume-gain";
 import { castButtonState, isPlayingRemotely } from "@/lib/remote-playback";
 
@@ -31,8 +26,6 @@ export function useNativeAdapter(opts: {
   const bump = useCallback(() => force((x) => x + 1), []);
   const [muted, setMuted] = useState(opts.initialMuted ?? false);
   const [pictureInPicture, setPictureInPicture] = useState(false);
-  const limiterActiveRef = useRef(false);
-  const activatedRef = useRef(false);
 
   const castSelf = opts.castSelf ?? false;
   const remotePlayback = useRemotePlayback(castSelf ? videoRef.current : null);
@@ -50,37 +43,8 @@ export function useNativeAdapter(opts: {
     disableRemotePlayback: videoRef.current?.disableRemotePlayback ?? false,
     currentSrc,
   });
-  // Read by ensureLimiter, which runs from event handlers.
-  const castSelfRef = useRef(castSelf);
-  castSelfRef.current = castSelf;
-
-  // The audible element is the companion <audio> when present (the <video> is
-  // muted in split mode), otherwise the muxed <video> itself. Attach the peak
-  // limiter to it only once it plays faster than 1×, the only time it clips:
-  // wired, its sound depends on a Web Audio context the browser suspends when
-  // the tab is hidden, and at 1× it would gain nothing for that risk.
-  //
-  // Except on a <video> that casts itself: Web Audio output never follows the
-  // element to an AirPlay receiver, and once wired an element can't be
-  // unwired, so the receiver would get picture without sound. That holds even
-  // while no receiver is known yet (one can show up later). The volume
-  // attenuation fallback covers fast speeds instead. (The companion <audio>
-  // of split playback doesn't cast either way, so it keeps the limiter.)
-  const ensureLimiter = useCallback(
-    (rate?: number) => {
-      if (!activatedRef.current) return;
-      if (!limiterActiveRef.current) {
-        const a = audioRef.current;
-        if (!a && castSelfRef.current) return;
-        const el = a ?? videoRef.current;
-        if ((rate ?? el?.playbackRate ?? 1) <= 1) return;
-        limiterActiveRef.current = attachPeakLimiter(el);
-      }
-      if (limiterActiveRef.current) resumePeakLimiter();
-    },
-    [audioRef, videoRef],
-  );
-
+  // Keep audio native even at high speeds: a suspended Web Audio context can
+  // silence an otherwise playing video. Use volume attenuation for peaks.
   const syncCompanionVolume = useCallback(
     (overrides?: { muted?: boolean; volumeUi?: number }) => {
       const v = videoRef.current;
@@ -91,9 +55,7 @@ export function useNativeAdapter(opts: {
       const rate = v?.playbackRate ?? 1;
       try {
         a.muted = m;
-        a.volume = m
-          ? 0
-          : Math.min(1, volumeGainFor(volUi, rate, limiterActiveRef.current));
+        a.volume = m ? 0 : Math.min(1, volumeGainFor(volUi, rate, false));
       } catch {
         /* ignore */
       }
@@ -111,10 +73,7 @@ export function useNativeAdapter(opts: {
       try {
         v.muted = m || volUi <= 0;
         if (!v.muted) {
-          v.volume = Math.min(
-            1,
-            volumeGainFor(volUi, rate, limiterActiveRef.current),
-          );
+          v.volume = Math.min(1, volumeGainFor(volUi, rate, false));
         }
       } catch {
         /* ignore */
@@ -269,36 +228,11 @@ export function useNativeAdapter(opts: {
     };
   }, [videoRef.current]);
 
-  // Release the Web Audio session while paused. The video's audio is routed
-  // through the shared peak-limiter AudioContext once attached; a running
-  // context holds iOS's audio session and Safari re-activates it on foreground,
-  // cutting off audio the user started in another app. Suspend on pause, resume
-  // on play so a paused video never reclaims the session.
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    const onPause = () => {
-      if (limiterActiveRef.current) suspendPeakLimiter();
-    };
-    const onPlay = () => {
-      if (limiterActiveRef.current) resumePeakLimiter();
-    };
-    v.addEventListener("pause", onPause);
-    v.addEventListener("play", onPlay);
-    return () => {
-      v.removeEventListener("pause", onPause);
-      v.removeEventListener("play", onPlay);
-    };
-  }, [videoRef.current]);
-
-  // Attach the limiter when playback actually starts (the element src/buffer
-  // may not have been ready during the initial play gesture).
   useEffect(() => {
     const v = videoRef.current;
     const a = audioRef.current;
     if (!v) return;
     const onStart = () => {
-      ensureLimiter();
       syncCompanionVolume();
       if (!audioRef.current) applyVideoElementVolume();
     };
@@ -308,13 +242,7 @@ export function useNativeAdapter(opts: {
       v.removeEventListener("playing", onStart);
       a?.removeEventListener("playing", onStart);
     };
-  }, [
-    videoRef,
-    audioRef,
-    ensureLimiter,
-    syncCompanionVolume,
-    applyVideoElementVolume,
-  ]);
+  }, [videoRef, audioRef, syncCompanionVolume, applyVideoElementVolume]);
 
   useEffect(() => {
     const onPiPChange = () => {
@@ -355,8 +283,6 @@ export function useNativeAdapter(opts: {
     play: () => {
       const v = videoRef.current;
       const a = audioRef.current;
-      activatedRef.current = true;
-      ensureLimiter();
       if (!muted && v && !a) {
         applyVideoElementVolume({ muted: false, volumeUi: externalVolume });
       }
@@ -377,8 +303,6 @@ export function useNativeAdapter(opts: {
       if (!el) return;
       const a = audioRef.current;
       if (el.paused) {
-        activatedRef.current = true;
-        ensureLimiter();
         if (!muted && !a) {
           applyVideoElementVolume({ muted: false, volumeUi: externalVolume });
         }
@@ -408,10 +332,6 @@ export function useNativeAdapter(opts: {
       setExternalVolume(n);
       const nextMuted = n === 0 ? true : n > 0 && muted ? false : muted;
       if (nextMuted !== muted) setMuted(nextMuted);
-      if (n > 0) {
-        activatedRef.current = true;
-        ensureLimiter();
-      }
       // Apply immediately so the change happens within the user gesture; the
       // effect above also keeps things in sync as React state catches up.
       const a = audioRef.current;
@@ -440,8 +360,6 @@ export function useNativeAdapter(opts: {
     setPlaybackRate: (r) => {
       const v = videoRef.current;
       const a = audioRef.current;
-      activatedRef.current = true;
-      ensureLimiter(r);
       if (v && a) {
         const resumeAudio = !v.paused && !a.paused;
         if (resumeAudio) a.pause();
@@ -475,9 +393,8 @@ export function useNativeAdapter(opts: {
     },
     castButton,
     castActive: remotePlayback.active,
-    // Split playback's companion <audio>, and a <video> already routed through
-    // the peak limiter, keep their sound on this device while casting.
-    castAudioStaysLocal: Boolean(audioRef.current) || limiterActiveRef.current,
+    // The companion audio in split playback stays local while casting.
+    castAudioStaysLocal: Boolean(audioRef.current),
     castError: false,
     showCastPicker: remotePlayback.prompt,
   };
