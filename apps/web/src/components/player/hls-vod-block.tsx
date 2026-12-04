@@ -25,6 +25,7 @@ import {
 } from "@/hooks/use-dash-playback";
 import { useHlsVodPlayback } from "@/hooks/use-hls-vod-playback";
 import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
+import { dashCodecTargetHeight } from "@/lib/default-playback-quality";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import {
   getShortsMuted,
@@ -166,25 +167,16 @@ export function HlsVodBlock({
       return;
     }
     const families = supportedDashVideoFamilies();
-    // Fullscreen-auto-best needs a ladder that still has the highest rung.
-    const target = fullscreenAutoBestQuality
-      ? "best"
-      : (defaultQualityHeightCap ?? "best");
+    // Choose the codec for efficient HD first. Best and fullscreen boosts
+    // can still use higher rungs when that same codec offers them.
+    const target = dashCodecTargetHeight(defaultQualityHeightCap);
     setDashDecision({
       key: reactKey,
       src: families.length
         ? `${dash}&family=${families.join(",")}&dashTarget=${target}`
         : null,
     });
-  }, [
-    dash,
-    reactKey,
-    shortsMode,
-    dashFailed,
-    dvr,
-    defaultQualityHeightCap,
-    fullscreenAutoBestQuality,
-  ]);
+  }, [dash, reactKey, shortsMode, dashFailed, dvr, defaultQualityHeightCap]);
   const decided = dashDecision?.key === reactKey;
   const dashSrc = decided ? dashDecision.src : null;
 

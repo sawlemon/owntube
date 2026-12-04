@@ -23,7 +23,7 @@ export const DEFAULT_PLAYBACK_QUALITY_SELECT_OPTIONS: {
   { value: "720p", label: "720p — fast start (recommended)" },
   { value: "480p", label: "480p" },
   { value: "360p", label: "360p" },
-  { value: "best", label: "Best available" },
+  { value: "best", label: "Best on the selected codec" },
 ];
 
 const STORAGE_KEY = "owntube:defaultPlaybackQuality";
@@ -73,4 +73,9 @@ export function heightCapForDefaultQuality(
     case "360p-muxed":
       return 360;
   }
+}
+
+/** Choose a codec for HD first, even when higher rungs are allowed. */
+export function dashCodecTargetHeight(heightCap: number | null): number {
+  return heightCap ?? 1080;
 }

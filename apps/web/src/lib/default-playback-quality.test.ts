@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PLAYBACK_QUALITY,
+  dashCodecTargetHeight,
   heightCapForDefaultQuality,
 } from "@/lib/default-playback-quality";
 
@@ -21,5 +22,17 @@ describe("heightCapForDefaultQuality", () => {
 
   it("returns null (uncapped) for best", () => {
     expect(heightCapForDefaultQuality("best")).toBeNull();
+  });
+});
+
+describe("dashCodecTargetHeight", () => {
+  it("chooses the codec for 1080p even when Best allows higher rungs", () => {
+    expect(dashCodecTargetHeight(heightCapForDefaultQuality("best"))).toBe(
+      1080,
+    );
+  });
+
+  it("respects explicit lower quality preferences", () => {
+    expect(dashCodecTargetHeight(heightCapForDefaultQuality("720p"))).toBe(720);
   });
 });
