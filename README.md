@@ -6,6 +6,33 @@ It's a solo side-project. Code is meant to stay maintainable by one person, so t
 
 ![OwnTube — the customizable modular home, with color-coded blocks and per-block tag filters](docs/screenshots/home.png)
 
+## This fork
+
+[sawlemon/owntube](https://github.com/sawlemon/owntube), branch `homelab`: upstream [mdbraber/owntube](https://github.com/mdbraber/owntube) plus the changes below, run on a self-hosted homelab. The `images` workflow builds the web and gateway images on every push to `homelab` and publishes them to GHCR (`ghcr.io/sawlemon/owntube-web`, `ghcr.io/sawlemon/owntube-gateway`), tagged with the commit SHA.
+
+**Home and Recommended**
+- **Continue watching** home block: videos left part-way (5–90% watched, the TV row's rule), newest first; opening one resumes where it stopped. Add it from *Edit → Add block*.
+- **Rewatches (opt-in)**: *Algorithm → Include videos I've already watched* makes about one Recommended slot in four a video finished before, mostly from the channels watched most (at most 8 per channel); anything watched in the last two days stays out.
+- New Recommended picks on every visit to Home, on pull-to-refresh, and on returning to Home (the router cache used to hand back the same shelf for three minutes).
+- Recommended reloads keep strong picks, bring unseen ones first, and fetch new candidates once most have been seen; topic fill no longer stalls on blocked videos.
+- A dislike removes only that video, not its topic.
+
+**Watch page and player**
+- Channel and actions on one line, as on YouTube: 40px pills with 24px icons, the like count beside the like icon, Watched / Save / Queue icon-only below 2xl.
+- Controls and cursor fade while the mouse rests over the video (they stay up over the controls); a plain arrow cursor over the video.
+- The settings popover closes on a click outside it.
+- YouTube keyboard keys (T theater, C captions, Shift+. / Shift+, speed, 0–9, Home/End, frame step) and Option+arrow chapter jumps, with chapters from YouTube's own list.
+- Playback: 1080p stays eligible in DASH, the most efficient codec at the chosen resolution (Best mode included), native audio at every speed, no silent video after switching tabs, and mute intent preserved on tab return.
+- Like/dislike on the action row; comments collapsed on phones.
+
+**Shell**
+- The desktop sidebar remembers being hidden (the `ot-sidebar` cookie, read on the server so the first render already has it).
+
+**Algorithm and import**
+- Keyword editor topic suggestions from watch history (YouTube tags, optionally distilled by an LLM through an OpenAI-compatible endpoint: `OWNTUBE_LLM_BASE_URL`, `OWNTUBE_LLM_MODEL`, `OWNTUBE_LLM_API_KEY`; only aggregated counts are sent), with channel credits and learned filler words dropped.
+- YouTube Takeout history import: one row per video, keeping titles and channel names.
+- Large mutations are sent without `keepalive` (which caps request bodies at 64 KB).
+
 ## Features
 
 - **Customizable modular home** — reorderable blocks (subscriptions, recommended, explore, history, queue, saved, playlists) with per-block layout, size, tag filters, and color-coded headers
