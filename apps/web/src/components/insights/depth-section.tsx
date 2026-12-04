@@ -174,14 +174,16 @@ export function DepthSection({
   watchedHours: number;
   timeZone: string;
 }) {
-  const { values, views, measuredSinceMs } = depth;
+  // A cached result from before these fields existed has neither of them.
+  const { values, measuredSinceMs } = depth;
+  const views = depth.views ?? 0;
   if (!values) return null;
   const enough = views >= DEPTH_MIN_VIEWS;
   // Sources are an open set: colour them in the order they are listed.
   const sourceOrder = values.bySource.map((r) => r.key);
   return (
     <div className="space-y-4">
-      {measuredSinceMs === null ? null : (
+      {measuredSinceMs == null ? null : (
         <p className={`text-sm ${quiet}`}>
           Watch time is measured from {fmtMoment(measuredSinceMs, timeZone)}:{" "}
           {plural(views, "view")} so far.

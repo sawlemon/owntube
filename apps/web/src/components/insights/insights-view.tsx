@@ -48,7 +48,7 @@ function Skeleton() {
 
 /** plays · videos · % rewatched · active days */
 function overviewLine(t: Insights["totals"]): string {
-  const rewatched = t.sittings > 0 ? t.repeatSittings / t.sittings : 0;
+  const rewatched = t.sittings > 0 ? (t.repeatSittings ?? 0) / t.sittings : 0;
   return [
     plural(t.plays, "play"),
     plural(t.videos, "video"),

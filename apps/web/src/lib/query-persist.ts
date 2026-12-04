@@ -25,6 +25,36 @@ const WRITE_THROTTLE_MS = 2_000;
 
 type Snapshot = { savedAt: number; buster: string; state: unknown };
 
+/**
+ * tRPC procedures (dot-joined path) that are never persisted: cheap to
+ * refetch, and their result shape evolves, so an old snapshot could crash the
+ * UI that reads them.
+ */
+const NON_PERSISTED_PROCEDURES: ReadonlySet<string> = new Set([
+  "playSessions.insights",
+  "playSessions.insightsSummary",
+]);
+
+/** The tRPC procedure path of a query key (`[["a", "b"], { input, type }]`). */
+function procedurePath(queryKey: readonly unknown[]): string | null {
+  const head = queryKey[0];
+  if (!Array.isArray(head) || !head.every((s) => typeof s === "string")) {
+    return null;
+  }
+  return head.join(".");
+}
+
+/** Whether a query belongs in the persisted snapshot. */
+export function shouldPersistQuery(q: {
+  queryKey: readonly unknown[];
+  state: { status: string; data: unknown };
+}): boolean {
+  // Only cache resolved data — never persist pending/errored queries.
+  if (q.state.status !== "success" || q.state.data === undefined) return false;
+  const path = procedurePath(q.queryKey);
+  return path === null || !NON_PERSISTED_PROCEDURES.has(path);
+}
+
 function openIdb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     if (typeof indexedDB === "undefined") {
@@ -99,9 +129,7 @@ export function startQueryCachePersist(qc: QueryClient): () => void {
       let state: unknown;
       try {
         state = dehydrate(qc, {
-          // Only cache resolved data — never persist pending/errored queries.
-          shouldDehydrateQuery: (q) =>
-            q.state.status === "success" && q.state.data !== undefined,
+          shouldDehydrateQuery: shouldPersistQuery,
         });
       } catch {
         return;
