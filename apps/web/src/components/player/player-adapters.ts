@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PlayerAdapter } from "@/components/player/player-types";
 import { useRemotePlayback } from "@/hooks/use-remote-playback";
 import { volumeGainFor } from "@/lib/player-volume-gain";
@@ -13,6 +13,8 @@ export function useNativeAdapter(opts: {
   setExternalVolume: (n: number) => void;
   /** Initial mute state (shorts seed this from the shared audio pref). */
   initialMuted?: boolean;
+  /** Shorts autoplay can change mute outside the adapter. */
+  followElementMute?: boolean;
   /**
    * Cast this element itself: live streams, and native HLS on iPhone and iPad
    * (a plain URL the receiver fetches). Media Source VOD casts through a
@@ -25,6 +27,7 @@ export function useNativeAdapter(opts: {
   const [, force] = useState(0);
   const bump = useCallback(() => force((x) => x + 1), []);
   const [muted, setMuted] = useState(opts.initialMuted ?? false);
+  const muteIntent = useRef(opts.initialMuted ?? false);
   const [pictureInPicture, setPictureInPicture] = useState(false);
 
   const castSelf = opts.castSelf ?? false;
@@ -121,21 +124,46 @@ export function useNativeAdapter(opts: {
     };
   }, [videoRef, bump]);
 
-  // Reflect direct element mute changes back into React state. The shorts
-  // unmute-after-play hook sets `el.muted` straight on the DOM (bypassing the
-  // adapter), so without this the mute button would keep showing "muted" while
-  // audio is actually playing. Functional update keeps it loop-free: adapter
-  // writes set el.muted to the value we already hold, so this no-ops on those.
+  // Only Shorts treat element mute as a preference (their autoplay hook
+  // changes it directly). On watch pages an engine or browser mute must not
+  // overwrite the user's choice. Restore it once the page is visible again.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    const onVolumeChange = () => {
-      setMuted((prev) => (prev === v.muted ? prev : v.muted));
+    if (opts.followElementMute) {
+      const reflect = () => {
+        muteIntent.current = v.muted;
+        setMuted(v.muted);
+      };
+      v.addEventListener("volumechange", reflect);
+      reflect();
+      return () => v.removeEventListener("volumechange", reflect);
+    }
+    const restore = () => {
+      if (document.visibilityState !== "visible") return;
+      const output = audioRef.current ?? v;
+      const expected = muteIntent.current || externalVolume <= 0;
+      if (output.muted === expected) return;
+      if (audioRef.current) syncCompanionVolume({ muted: expected });
+      else applyVideoElementVolume({ muted: expected });
     };
-    v.addEventListener("volumechange", onVolumeChange);
-    onVolumeChange();
-    return () => v.removeEventListener("volumechange", onVolumeChange);
-  }, [videoRef.current]);
+    const output = audioRef.current ?? v;
+    output.addEventListener("volumechange", restore);
+    document.addEventListener("visibilitychange", restore);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      output.removeEventListener("volumechange", restore);
+      document.removeEventListener("visibilitychange", restore);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [
+    opts.followElementMute,
+    audioRef,
+    videoRef.current,
+    externalVolume,
+    syncCompanionVolume,
+    applyVideoElementVolume,
+  ]);
 
   // macOS/desktop Safari (hls.js over MSE) can leave the `poster` painted over a
   // video that's already decoding, so the frame doesn't show until a seek. Drop
@@ -330,8 +358,9 @@ export function useNativeAdapter(opts: {
     seekPreview: () => {},
     setVolume: (n) => {
       setExternalVolume(n);
-      const nextMuted = n === 0 ? true : n > 0 && muted ? false : muted;
-      if (nextMuted !== muted) setMuted(nextMuted);
+      const nextMuted = n <= 0;
+      muteIntent.current = nextMuted;
+      setMuted(nextMuted);
       // Apply immediately so the change happens within the user gesture; the
       // effect above also keeps things in sync as React state catches up.
       const a = audioRef.current;
@@ -345,7 +374,8 @@ export function useNativeAdapter(opts: {
       }
     },
     toggleMuted: () => {
-      const next = !muted;
+      const next = !muteIntent.current;
+      muteIntent.current = next;
       setMuted(next);
       const a = audioRef.current;
       if (a) {

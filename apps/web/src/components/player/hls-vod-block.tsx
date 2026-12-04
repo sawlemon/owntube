@@ -289,6 +289,7 @@ export function HlsVodBlock({
     // Seed the mute from the shared shorts pref (muted until the viewer unmutes
     // one, then it stays on across shorts).
     initialMuted: shortsMode ? getShortsMuted() : undefined,
+    followElementMute: shortsMode,
     // Native HLS holds a plain URL, so this element goes to an AirPlay
     // receiver itself (an iPad AirPlays the element that is playing); there
     // is no separate cast element then (see `castsItself` below).
