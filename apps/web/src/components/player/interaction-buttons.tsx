@@ -163,9 +163,7 @@ export function InteractionButtons({
         type="button"
         className={cn(
           pillBase,
-          id === "watched"
-            ? "rounded-full px-2 2xl:px-4"
-            : "rounded-full px-3 sm:px-4",
+          "w-10 justify-center rounded-full 2xl:w-auto 2xl:px-4",
           pillTone(active),
         )}
         disabled={disabled}
@@ -175,17 +173,10 @@ export function InteractionButtons({
         onClick={() => actions.runAction(id)}
       >
         <Glyph id={id} active={active} />
-        {/* Icon-only below sm: three labeled pills overflow a phone row, and
-            the kebab's sheet carries the labeled versions of every action.
-            Watched stays icon-only up to 2xl, as YouTube keeps most of its
-            row: labeled, the row wrapped its last button at 1280px. */}
-        <span
-          className={
-            id === "watched" ? "hidden 2xl:inline" : "hidden sm:inline"
-          }
-        >
-          {label}
-        </span>
+        {/* Icon-only below 2xl, as YouTube keeps all but like/dislike: with
+            labels the action row didn't fit beside the channel on one line.
+            The label stays the accessible name and the tooltip. */}
+        <span className="hidden 2xl:inline">{label}</span>
       </button>
     );
   };
@@ -226,10 +217,11 @@ export function InteractionButtons({
           type="button"
           className={cn(
             pillBase,
-            "max-w-56 rounded-full px-3 sm:px-4",
+            "w-10 max-w-56 justify-center rounded-full 2xl:w-auto 2xl:px-4",
             pillTone(membership.active),
           )}
           disabled={disabled}
+          aria-label={membership.label}
           aria-pressed={membership.active}
           aria-expanded={saveMenuOpen}
           title={
@@ -240,7 +232,7 @@ export function InteractionButtons({
           onClick={onSaveMainPress}
         >
           <Glyph id="save" active={membership.active} />
-          <span className="hidden truncate sm:inline">{membership.label}</span>
+          <span className="hidden truncate 2xl:inline">{membership.label}</span>
         </button>
         {saveMenuOpen ? (
           <div

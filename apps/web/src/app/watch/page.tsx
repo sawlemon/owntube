@@ -403,11 +403,13 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-[hsl(var(--border))] pb-4">
-                  {/* Basis 18rem: the row wraps the action buttons onto their
-                      own line before the channel block is squeezed — on phones
-                      it used to shrink the name to nothing and push Subscribe
-                      over the subscriber count and the buttons. */}
-                  <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-3">
+                  {/* One line, as on YouTube: the channel block takes only its
+                      own width and the action buttons sit at the right end.
+                      The buttons wrap onto their own line only when the row is
+                      too narrow; the min width keeps the channel block from
+                      being squeezed first (on phones that shrank the name to
+                      nothing and pushed Subscribe over the buttons). */}
+                  <div className="flex min-w-[16rem] max-w-full flex-[0_1_auto] items-center gap-3">
                     {detail?.channelId ? (
                       <Link
                         href={`/channel/${encodeURIComponent(detail.channelId)}`}
@@ -452,7 +454,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                       ) : null}
                     </div>
                     {detail?.channelId ? (
-                      <div className="ml-auto flex shrink-0 gap-2">
+                      <div className="ml-auto flex shrink-0 gap-2 pl-3 sm:ml-0">
                         {/* Favorite lives on the channel page only. */}
                         <ChannelSubscribeButton
                           channelId={detail.channelId}
@@ -463,15 +465,17 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                     ) : null}
                   </div>
                   {detail ? (
-                    <InteractionButtons
-                      videoId={detail.videoId}
-                      channelId={detail.channelId}
-                      channelName={detail.channelName ?? undefined}
-                      title={detail.title}
-                      thumbnailUrl={poster ?? undefined}
-                      isAuthenticated={isAuthed}
-                      likeCount={detail.likeCount}
-                    />
+                    <div className="ml-auto">
+                      <InteractionButtons
+                        videoId={detail.videoId}
+                        channelId={detail.channelId}
+                        channelName={detail.channelName ?? undefined}
+                        title={detail.title}
+                        thumbnailUrl={poster ?? undefined}
+                        isAuthenticated={isAuthed}
+                        likeCount={detail.likeCount}
+                      />
+                    </div>
                   ) : null}
                 </div>
                 {detail?.warning ? (
