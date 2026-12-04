@@ -66,7 +66,7 @@ export function Heatmap({ grid }: { grid: readonly (readonly number[])[] }) {
             style={{ backgroundColor: rampColour(step) }}
           />
         ))}
-        <span>More sittings</span>
+        <span>More views</span>
       </div>
     </div>
   );
@@ -98,7 +98,7 @@ function HeatRow({
               title: `${DAY_NAMES[d]}, ${windowLabel(h, 1)}`,
               rows: [
                 {
-                  label: n === 1 ? "Sitting" : "Sittings",
+                  label: n === 1 ? "View" : "Views",
                   value: num(n),
                   colour: step > 0 ? rampColour(step) : undefined,
                 },

@@ -82,12 +82,12 @@ function Panel({ tab, data }: { tab: TabId; data: Insights }) {
         <div className="space-y-4">
           <Section
             title="When you watch"
-            hint={busiestSummary(data.heatmap) ?? "Sittings by day and hour."}
+            hint={busiestSummary(data.heatmap) ?? "Views by day and hour."}
           >
             <Heatmap grid={data.heatmap} />
           </Section>
           <Section
-            title="Sittings per day"
+            title="Views per day"
             hint="One bar for each day; touch or hover for the numbers."
           >
             <SittingsPerDay daily={data.daily} />
@@ -116,7 +116,7 @@ function Panel({ tab, data }: { tab: TabId; data: Insights }) {
         <div className="grid min-w-0 gap-4 lg:grid-cols-2 lg:items-start">
           <Section
             title="How soon you come back"
-            hint="The wait between one sitting of a video and the next."
+            hint="The wait between one view of a video and the next."
           >
             <GapHistogram gaps={data.rewatchGaps} />
           </Section>
@@ -130,7 +130,7 @@ function Panel({ tab, data }: { tab: TabId; data: Insights }) {
       );
     case "channels":
       return (
-        <Section title="Top channels" hint="By number of sittings.">
+        <Section title="Top channels" hint="By number of views.">
           <ChannelsList items={data.channels} />
         </Section>
       );
@@ -277,9 +277,9 @@ export function InsightsView() {
             </div>
             {data && data.totals.plays > 0 ? (
               <p className={`text-xs ${quiet}`}>
-                {num(data.totals.sittings)} sittings in all. A sitting is one
-                visit to a video: plays of the same video less than 30 minutes
-                apart count once. Times are in {data.timeZone}.
+                {num(data.totals.sittings)} views in all. A view is one visit to
+                a video: plays of the same video less than 30 minutes apart
+                count once. Times are in {data.timeZone}.
               </p>
             ) : null}
           </>

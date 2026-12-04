@@ -84,7 +84,7 @@ export function SittingsPerDay({ daily }: { daily: Daily }) {
     tip: {
       title: b.label,
       rows: [
-        { label: "Sittings", value: num(b.sittings), colour: PALETTE.volume },
+        { label: "Views", value: num(b.sittings), colour: PALETTE.volume },
         {
           label: "Of videos watched before",
           value: num(b.repeats),
@@ -98,12 +98,12 @@ export function SittingsPerDay({ daily }: { daily: Daily }) {
       <BarChart
         items={items}
         ticks={monthTicks(buckets)}
-        label={`Sittings per ${UNIT_WORD[unit]}`}
+        label={`Views per ${UNIT_WORD[unit]}`}
       />
       <p className="text-xs text-[hsl(var(--muted-foreground))]">
         {unit === "day"
-          ? `Busiest day: ${max} ${max === 1 ? "sitting" : "sittings"}.`
-          : `Each bar is a ${UNIT_WORD[unit]}; busiest: ${plural(max, "sitting")}.`}
+          ? `Busiest day: ${max} ${max === 1 ? "view" : "views"}.`
+          : `Each bar is a ${UNIT_WORD[unit]}; busiest: ${plural(max, "view")}.`}
       </p>
     </div>
   );
@@ -127,7 +127,7 @@ export function RepeatTimeline({ daily }: { daily: Daily }) {
       tip: {
         title: b.label,
         rows: [
-          { label: "Sittings", value: num(b.sittings) },
+          { label: "Views", value: num(b.sittings) },
           {
             label: "Of videos watched before",
             value: `${num(b.repeats)} (${pct(share)})`,
@@ -162,7 +162,7 @@ export function RepeatTimeline({ daily }: { daily: Daily }) {
             ? { share: daily.heavyThreshold, colour: PALETTE.heavy }
             : undefined
         }
-        label={`Share of sittings that were videos watched before, per ${UNIT_WORD[unit]}`}
+        label={`Share of views that were videos watched before, per ${UNIT_WORD[unit]}`}
       />
       <Legend>
         <Dot colour={PALETTE.repeat}>Share watched before</Dot>
@@ -171,8 +171,8 @@ export function RepeatTimeline({ daily }: { daily: Daily }) {
       </Legend>
       <p className="text-sm text-[hsl(var(--muted-foreground))]">
         {daily.heavyThreshold !== null
-          ? `A day counts as heavy with at least 3 sittings and ${pct(daily.heavyThreshold)} or more of them videos you'd watched before: your top quarter of busy days in this range.`
-          : "Heavy days show up once there are a few days with 3 or more sittings."}
+          ? `A day counts as heavy with at least 3 views and ${pct(daily.heavyThreshold)} or more of them videos you'd watched before: your top quarter of busy days in this range.`
+          : "Heavy days show up once there are a few days with 3 or more views."}
       </p>
       {longest.length > 0 ? (
         <div className="space-y-1">

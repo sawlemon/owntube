@@ -64,17 +64,16 @@ export function PlayLogPanel() {
       <div className="space-y-1">
         <p className="text-sm font-medium">Play log</p>
         <p className="text-sm text-[hsl(var(--muted-foreground))]">
-          Every sitting with a video: when and on which device, how long and how
-          much of it you watched, at what speed, seeks, pauses, buffering,
-          captions, fullscreen and mini player, where you started it from, and
-          which play of that video it was. Takeout imports add each watch
-          YouTube listed (time only).
+          Every view of a video: when and on which device, how long and how much
+          of it you watched, at what speed, seeks, pauses, buffering, captions,
+          fullscreen and mini player, where you started it from, and which play
+          of that video it was. Takeout imports add each watch YouTube listed
+          (time only).
         </p>
         {s ? (
           <p className="text-sm">
-            {s.sessions.toLocaleString()} sittings of{" "}
-            {s.videos.toLocaleString()} videos ({s.live.toLocaleString()}{" "}
-            recorded here)
+            {s.sessions.toLocaleString()} views of {s.videos.toLocaleString()}{" "}
+            videos ({s.live.toLocaleString()} recorded here)
             {s.firstMs
               ? `, since ${new Date(s.firstMs).toLocaleDateString()}`
               : ""}

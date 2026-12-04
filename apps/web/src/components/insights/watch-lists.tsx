@@ -30,7 +30,7 @@ export function FavouritesList({ items }: { items: Insights["favourites"] }) {
             title: f.title,
             rows: [
               {
-                label: "Sittings",
+                label: "Views",
                 value: num(f.sittings),
                 colour: f.music ? PALETTE.songs : PALETTE.other,
               },
@@ -95,7 +95,7 @@ export function ChannelsList({ items }: { items: Insights["channels"] }) {
               {...tip.bind(`chan:${c.channelId}`, {
                 title: c.name,
                 rows: [
-                  { label: "Sittings", value: num(c.sittings) },
+                  { label: "Views", value: num(c.sittings) },
                   { label: "Different videos", value: num(c.videos) },
                   {
                     label: "Of videos watched before",
@@ -141,7 +141,7 @@ export function ChannelsList({ items }: { items: Insights["channels"] }) {
       <Legend>
         <Dot colour={PALETTE.repeat}>Videos you'd watched before</Dot>
         <Dot colour={PALETTE.neutral}>New to you</Dot>
-        <span>Bar length is sittings.</span>
+        <span>Bar length is views.</span>
       </Legend>
     </div>
   );

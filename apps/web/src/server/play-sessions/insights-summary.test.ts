@@ -68,7 +68,7 @@ const good = {
   points: [
     "You watched one video on five different days.",
     "Evenings are your busiest time.",
-    "Most of your sittings were repeats.",
+    "Most of your views were repeats.",
   ],
   tabs: {
     when: "Evenings lead.",
@@ -87,7 +87,7 @@ describe("buildSummaryPrompt", () => {
     const prompt = buildSummaryPrompt(insights(), "all time");
     expect(prompt).toContain("Range: all time");
     expect(prompt).toContain('"Lo-fi beats to study to" by Chill Corner');
-    expect(prompt).toContain("5 sittings");
+    expect(prompt).toContain("5 views");
     // No ids.
     expect(prompt).not.toMatch(/SECRETvid|UC_SECRET|OTHERvid|UC_OTHER/);
     // No epoch times and no timestamps finer than a day.
