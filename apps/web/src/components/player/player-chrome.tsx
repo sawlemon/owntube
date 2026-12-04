@@ -141,7 +141,9 @@ export function PlayerChrome({
   // plays and pauses, so hovering is how the controls are reached). Not in
   // fullscreen, where the pointer is always over it: there they fade after a
   // moment without movement, as on touch.
-  const [mouseOver, setMouseOver] = useState(false);
+  // A mouse resting on the controls keeps them up, as on YouTube; anywhere
+  // else over the video they (and the cursor) fade after the idle timeout.
+  const [overControls, setOverControls] = useState(false);
   const coarse = useCoarsePointer();
   const { seekIndicator, showSeek, clearSeek } = useSeekIndicator();
   // A held seek key scrubs this position (the progress bar and clock show
@@ -299,27 +301,25 @@ export function PlayerChrome({
   useEffect(() => {
     const el = shellRef.current;
     if (!el) return;
-    const onMove = () => ping();
+    const onMove = (e: MouseEvent) => {
+      setOverControls(
+        e.target instanceof Element &&
+          e.target.closest("[data-controls]") !== null,
+      );
+      ping();
+    };
+    const onTouch = () => ping();
     const onLeave = () => {
+      setOverControls(false);
       if (!adapter.paused && !settingsOpen) hide();
-    };
-    const onPointerEnter = (e: PointerEvent) => {
-      if (e.pointerType === "mouse") setMouseOver(true);
-    };
-    const onPointerLeave = (e: PointerEvent) => {
-      if (e.pointerType === "mouse") setMouseOver(false);
     };
     el.addEventListener("mousemove", onMove);
     el.addEventListener("mouseleave", onLeave);
-    el.addEventListener("touchstart", onMove, { passive: true });
-    el.addEventListener("pointerenter", onPointerEnter);
-    el.addEventListener("pointerleave", onPointerLeave);
+    el.addEventListener("touchstart", onTouch, { passive: true });
     return () => {
       el.removeEventListener("mousemove", onMove);
       el.removeEventListener("mouseleave", onLeave);
-      el.removeEventListener("touchstart", onMove);
-      el.removeEventListener("pointerenter", onPointerEnter);
-      el.removeEventListener("pointerleave", onPointerLeave);
+      el.removeEventListener("touchstart", onTouch);
     };
   }, [shellRef, ping, hide, adapter.paused, settingsOpen]);
 
@@ -462,8 +462,7 @@ export function PlayerChrome({
   const liveWithDvr =
     isLive && Number.isFinite(duration) && duration > LIVE_EDGE_SECONDS;
   const behindLiveEdge = liveWithDvr && seekPos < duration - LIVE_EDGE_SECONDS;
-  const chromeShown =
-    (shortsMode || visible || (mouseOver && !fsActive)) && !hold2xUi;
+  const chromeShown = (shortsMode || visible || overControls) && !hold2xUi;
   const captionText = captions.kind === "tracks" ? captions.activeText : null;
   const currentChapterTitle =
     chapters.length > 1
@@ -493,7 +492,12 @@ export function PlayerChrome({
                 if (surfacePointerTypeRef.current !== "touch") void toggleFs();
               }
         }
-        className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+        // A plain arrow over the video (it isn't a link), hidden with the
+        // controls while playing.
+        className={cn(
+          "absolute inset-0 z-10 bg-transparent",
+          chromeShown ? "cursor-default" : "cursor-none",
+        )}
       />
 
       <CaptionOverlay text={captionText} raised={chromeShown} />
