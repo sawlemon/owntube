@@ -1,4 +1,4 @@
-import { asc, count, eq, sql } from "drizzle-orm";
+import { and, asc, count, eq, gte, sql } from "drizzle-orm";
 import { z } from "zod";
 import { playSessions } from "@/server/db/schema";
 import { computeInsights } from "@/server/play-sessions/insights";
@@ -54,9 +54,17 @@ export const playSessionsRouter = router({
     };
   }),
 
-  /** The whole play log as charts and figures, in the viewer's time zone. */
+  /**
+   * The play log as charts and figures, in the viewer's time zone: all of it, or
+   * only the plays that began at or after `sinceMs`.
+   */
   insights: protectedProcedure
-    .input(z.object({ timeZone: z.string().max(64) }))
+    .input(
+      z.object({
+        timeZone: z.string().max(64),
+        sinceMs: z.number().int().nonnegative().optional(),
+      }),
+    )
     .query(({ ctx, input }) => {
       const rows = ctx.db
         .select({
@@ -73,12 +81,20 @@ export const playSessionsRouter = router({
           homeMode: playSessions.homeMode,
         })
         .from(playSessions)
-        .where(eq(playSessions.userId, ctx.userId))
+        .where(
+          and(
+            eq(playSessions.userId, ctx.userId),
+            input.sinceMs === undefined
+              ? undefined
+              : gte(playSessions.startedAtMs, input.sinceMs),
+          ),
+        )
         .orderBy(asc(playSessions.startedAtMs))
         .all();
       return computeInsights(rows, {
         timeZone: input.timeZone,
         nowMs: Date.now(),
+        sinceMs: input.sinceMs,
       });
     }),
 

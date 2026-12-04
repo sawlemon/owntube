@@ -1,81 +1,117 @@
-import { hourLabel, WEEKDAYS } from "@/components/insights/format";
+"use client";
 
-const CELL = 20;
-const GAP = 2;
-const LEFT = 34;
-const TOP = 18;
-const STEP = CELL + GAP;
+import { hourLabel, num, WEEKDAYS } from "@/components/insights/format";
+import {
+  RAMP_STEPS,
+  rampColour,
+  rampStep,
+} from "@/components/insights/palette";
+import { useTip } from "@/components/insights/tooltip";
+import { windowLabel } from "@/components/insights/view-model";
 
-/** Weekday × hour of the day; the more sittings, the stronger the colour. */
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
+const STEPS = Array.from({ length: RAMP_STEPS }, (_, i) => i + 1);
+
+const DAY_NAMES = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
+
+/**
+ * Weekday × hour of the day. One hue, faint to strong: the more sittings, the
+ * stronger. On a narrow screen it scrolls sideways inside its card.
+ */
 export function Heatmap({ grid }: { grid: readonly (readonly number[])[] }) {
+  const tip = useTip();
   const max = Math.max(1, ...grid.flat());
-  const width = LEFT + 24 * STEP;
-  const height = TOP + 7 * STEP;
-
-  const cells: { key: string; x: number; y: number; n: number; tip: string }[] =
-    [];
-  for (let d = 0; d < 7; d++) {
-    for (let h = 0; h < 24; h++) {
-      const n = grid[d]?.[h] ?? 0;
-      cells.push({
-        key: `${d}-${h}`,
-        x: LEFT + h * STEP,
-        y: TOP + d * STEP,
-        n,
-        tip: `${WEEKDAYS[d]} ${hourLabel(h)}: ${n.toLocaleString()} ${n === 1 ? "sitting" : "sittings"}`,
-      });
-    }
-  }
-  const hourTicks = [0, 3, 6, 9, 12, 15, 18, 21];
 
   return (
-    <div className="overflow-x-auto">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="h-auto w-full min-w-[520px]"
-      >
-        <title>Sittings by weekday and hour of the day</title>
-        {hourTicks.map((h) => (
-          <text
-            key={h}
-            x={LEFT + h * STEP + CELL / 2}
-            y={11}
-            textAnchor="middle"
-            className="fill-[hsl(var(--muted-foreground))] text-[9px]"
-          >
-            {hourLabel(h)}
-          </text>
+    <div className="space-y-2">
+      <div className="overflow-x-auto pb-1 [scrollbar-color:hsl(var(--muted-foreground)/0.4)_transparent] [scrollbar-width:thin]">
+        <div className="grid min-w-[30rem] grid-cols-[2.25rem_repeat(24,minmax(0,1fr))] gap-[3px] text-[10px] text-[hsl(var(--muted-foreground))]">
+          <div />
+          {HOURS.map((h) => (
+            <div
+              key={h}
+              aria-hidden="true"
+              className="h-3 overflow-visible whitespace-nowrap leading-3"
+            >
+              {h % 3 === 0 ? hourLabel(h) : ""}
+            </div>
+          ))}
+          {WEEKDAYS.map((name, d) => (
+            <HeatRow
+              key={name}
+              name={name}
+              d={d}
+              row={grid[d] ?? []}
+              max={max}
+              tip={tip}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-1.5 text-xs text-[hsl(var(--muted-foreground))]">
+        <span>Fewer</span>
+        {STEPS.map((step) => (
+          <span
+            key={step}
+            aria-hidden="true"
+            className="inline-block h-3 w-3 rounded-[3px]"
+            style={{ backgroundColor: rampColour(step) }}
+          />
         ))}
-        {WEEKDAYS.map((name, d) => (
-          <text
-            key={name}
-            x={LEFT - 6}
-            y={TOP + d * STEP + CELL / 2 + 3}
-            textAnchor="end"
-            className="fill-[hsl(var(--muted-foreground))] text-[10px]"
-          >
-            {name}
-          </text>
-        ))}
-        {cells.map((c) => (
-          <rect
-            key={c.key}
-            x={c.x}
-            y={c.y}
-            width={CELL}
-            height={CELL}
-            rx={4}
-            className={
-              c.n === 0
-                ? "fill-[hsl(var(--muted))]"
-                : "fill-[hsl(var(--primary))]"
-            }
-            fillOpacity={c.n === 0 ? 1 : 0.18 + 0.82 * Math.sqrt(c.n / max)}
-          >
-            <title>{c.tip}</title>
-          </rect>
-        ))}
-      </svg>
+        <span>More sittings</span>
+      </div>
     </div>
+  );
+}
+
+function HeatRow({
+  name,
+  d,
+  row,
+  max,
+  tip,
+}: {
+  name: string;
+  d: number;
+  row: readonly number[];
+  max: number;
+  tip: ReturnType<typeof useTip>;
+}) {
+  return (
+    <>
+      <div className="flex items-center text-[10px]">{name}</div>
+      {HOURS.map((h) => {
+        const n = row[h] ?? 0;
+        const step = rampStep(n, max);
+        return (
+          <div
+            key={h}
+            {...tip.bind(`heat:${d}:${h}`, {
+              title: `${DAY_NAMES[d]}, ${windowLabel(h, 1)}`,
+              rows: [
+                {
+                  label: n === 1 ? "Sitting" : "Sittings",
+                  value: num(n),
+                  colour: step > 0 ? rampColour(step) : undefined,
+                },
+              ],
+            })}
+            className="aspect-square rounded-[3px] data-[tip-active=true]:outline data-[tip-active=true]:outline-2 data-[tip-active=true]:outline-[hsl(var(--foreground))]"
+            style={{
+              backgroundColor:
+                step > 0 ? rampColour(step) : "hsl(var(--muted))",
+            }}
+          />
+        );
+      })}
+    </>
   );
 }

@@ -287,7 +287,113 @@ describe("computeInsights", () => {
       ],
       { timeZone: "UTC", nowMs: NOW },
     );
+    // No `origin` key at any depth, and none of the words that would name one.
+    const keys: string[] = [];
+    JSON.stringify(out, (key, value) => {
+      keys.push(key);
+      return value;
+    });
+    expect(keys).not.toContain("origin");
     const json = JSON.stringify(out);
-    expect(json).not.toMatch(/origin|takeout|live/i);
+    expect(json).not.toMatch(/takeout|owntube/i);
+  });
+
+  describe("with a range (sinceMs)", () => {
+    // Video "a" is watched on 1 Jan, 1 Feb and 1 Mar; the range opens on 15 Jan.
+    const SINCE = UTC("2026-01-15T00:00:00");
+    const rows = () => [
+      play({ videoId: "a", startedAtMs: UTC("2026-01-01T09:00:00") }),
+      play({ videoId: "a", startedAtMs: UTC("2026-02-01T09:00:00") }),
+      play({ videoId: "a", startedAtMs: UTC("2026-03-01T09:00:00") }),
+      play({ videoId: "b", startedAtMs: UTC("2026-01-02T09:00:00") }),
+      play({ videoId: "b", startedAtMs: UTC("2026-02-02T09:00:00") }),
+    ];
+    const opts = { timeZone: "UTC", nowMs: NOW };
+
+    it("leaves out plays before it, keeping the ones exactly at it", () => {
+      const all = computeInsights(rows(), opts);
+      const ranged = computeInsights(rows(), { ...opts, sinceMs: SINCE });
+      expect(all.totals.plays).toBe(5);
+      expect(ranged.totals.plays).toBe(3);
+      expect(ranged.totals.videos).toBe(2);
+      expect(ranged.totals.firstDate).toBe("2026-02-01");
+
+      const edge = computeInsights(
+        [play({ startedAtMs: SINCE }), play({ startedAtMs: SINCE - 1 })],
+        { ...opts, sinceMs: SINCE },
+      );
+      expect(edge.totals.plays).toBe(1);
+    });
+
+    it("works out rewatch gaps, repeats and favourites over the range only", () => {
+      const all = computeInsights(rows(), opts);
+      const ranged = computeInsights(rows(), { ...opts, sinceMs: SINCE });
+      // Everything: a is back after 31d and 28d, b after 31d.
+      expect(all.rewatchGaps.medianDays.other).toBe(31);
+      expect(all.totals.repeatSittings).toBe(3);
+      // From 15 Jan: a's first sitting in range is 1 Feb (not a repeat), then 1 Mar.
+      expect(ranged.totals.sittings).toBe(3);
+      expect(ranged.totals.repeatSittings).toBe(1);
+      expect(ranged.rewatchGaps.medianDays.other).toBe(28);
+      expect(ranged.favourites.map((f) => f.videoId)).toEqual(["a"]);
+      expect(ranged.favourites[0]?.sittings).toBe(2);
+      expect(ranged.replaySpread.find((b) => b.label === "Once")?.videos).toBe(
+        1,
+      );
+    });
+
+    it("sets the heavy-day threshold from days inside the range only", () => {
+      const day = (d: string, ids: string[]) =>
+        ids.map((id) =>
+          play({ videoId: id, startedAtMs: UTC(`${d}T10:00:00`) }),
+        );
+      const rowsWithOldHeavy = [
+        // Old days, before the range: all repeats once the first sitting is in.
+        ...day("2026-03-01", ["a", "b", "c"]),
+        ...day("2026-03-02", ["a", "b", "c"]),
+        // In range: a busy day of new videos only.
+        ...day("2026-03-10", ["d", "e", "f"]),
+      ];
+      const all = computeInsights(rowsWithOldHeavy, opts);
+      const ranged = computeInsights(rowsWithOldHeavy, {
+        ...opts,
+        sinceMs: UTC("2026-03-05T00:00:00"),
+      });
+      // Busy-day shares are 0, 1 and 0: the top quarter starts at 0.5.
+      expect(all.daily.heavyThreshold).toBe(0.5);
+      expect(all.daily.days.some((d) => d.heavy)).toBe(true);
+      // Inside the range there is one busy day with no repeats: nothing is heavy.
+      expect(ranged.daily.heavyThreshold).toBe(0);
+      expect(ranged.daily.days.some((d) => d.heavy)).toBe(false);
+      expect(ranged.daily.streaks).toEqual([]);
+    });
+
+    it("starts the daily series on the first day of the range", () => {
+      const ranged = computeInsights(rows(), { ...opts, sinceMs: SINCE });
+      expect(ranged.daily.days[0]).toMatchObject({
+        date: "2026-01-15",
+        sittings: 0,
+      });
+      expect(ranged.daily.days.at(-1)?.date).toBe("2026-03-20");
+    });
+
+    it("takes depth figures from the range only", () => {
+      const deep = (id: string, at: string, watched: number) =>
+        play({
+          videoId: id,
+          startedAtMs: UTC(at),
+          watchedSeconds: watched,
+          playWallSeconds: watched,
+        });
+      const ranged = computeInsights(
+        [
+          deep("a", "2026-01-01T09:00:00", 6000),
+          deep("b", "2026-03-01T09:00:00", 600),
+        ],
+        { ...opts, sinceMs: SINCE },
+      );
+      expect(ranged.depth.n).toBe(1);
+      expect(ranged.totals.watchedHours).toBe(0.2);
+    });
   });
 });

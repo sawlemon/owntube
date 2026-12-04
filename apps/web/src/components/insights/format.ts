@@ -41,3 +41,12 @@ export function sentence(key: string): string {
   const s = key.replace(/[_-]+/g, " ").trim();
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+
+/** 75 → "1h 15m", 4.4 → "4m". */
+export function minutes(m: number): string {
+  return m >= 60
+    ? `${Math.floor(m / 60)}h ${Math.round(m % 60)}m`
+    : `${Math.round(m)}m`;
+}
+
+export const num = (n: number) => n.toLocaleString();

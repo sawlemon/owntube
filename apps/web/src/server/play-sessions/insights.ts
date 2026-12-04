@@ -81,6 +81,8 @@ export type Insights = {
   totals: {
     plays: number;
     sittings: number;
+    /** Sittings of a video already watched earlier in the range. */
+    repeatSittings: number;
     videos: number;
     channels: number;
     activeDays: number;
@@ -250,10 +252,15 @@ function depthOf(
 
 export function computeInsights(
   input: readonly InsightRow[],
-  opts: { timeZone: string; nowMs: number },
+  opts: { timeZone: string; nowMs: number; sinceMs?: number },
 ): Insights {
   const clock = localClock(opts.timeZone);
-  const rows = [...input].sort((a, b) => a.startedAtMs - b.startedAtMs);
+  // A range is a window on the log: only plays inside it are folded into
+  // sittings, so gaps, favourites and heavy days are all worked out over it.
+  const since = opts.sinceMs;
+  const rows = input
+    .filter((r) => since === undefined || r.startedAtMs >= since)
+    .sort((a, b) => a.startedAtMs - b.startedAtMs);
 
   // One list of plays per video, oldest first; each folded into sittings.
   const byVideo = new Map<string, InsightRow[]>();
@@ -297,9 +304,11 @@ export function computeInsights(
   );
   const perDay = new Map<string, { sittings: number; repeats: number }>();
   let sittingCount = 0;
+  let repeatSittings = 0;
   for (const v of videos) {
     for (const s of v.sits) {
       sittingCount++;
+      if (s.repeat) repeatSittings++;
       const c = clock.at(s.startMs);
       const row = heatmap[c.weekday];
       if (row) row[c.hour] = (row[c.hour] ?? 0) + 1;
@@ -326,8 +335,10 @@ export function computeInsights(
     if (busyShares.length > 0) {
       heavyThreshold = round(percentile(busyShares, HEAVY_PERCENTILE), 3);
     }
+    // A chosen range starts the series on its first day, quiet or not.
+    const seriesStart = since !== undefined ? clock.at(since).date : firstDate;
     for (const date of dateRange(
-      firstDate,
+      seriesStart < firstDate ? seriesStart : firstDate,
       lastDate > today ? lastDate : today,
     )) {
       const d = perDay.get(date) ?? { sittings: 0, repeats: 0 };
@@ -449,6 +460,7 @@ export function computeInsights(
     totals: {
       plays: rows.length,
       sittings: sittingCount,
+      repeatSittings,
       videos: videos.length,
       channels: byChannel.size,
       activeDays: perDay.size,
