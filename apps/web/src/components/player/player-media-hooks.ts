@@ -1,6 +1,12 @@
 "use client";
 
-import { type RefObject, useEffect, useRef } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { PlayerAdapter } from "@/components/player/player-types";
 import { readPlayerMediaPrefs } from "@/lib/player-media-prefs";
 
@@ -54,6 +60,86 @@ export function useMiniPlayerMediaBootstrap(
     restoredMuted,
     shortsMode,
   ]);
+}
+
+/**
+ * Watch-page autoplay when the browser refuses sound. dash.js / hls.js ask for
+ * an unmuted play() once the stream is ready; a page opened without a click on
+ * it (new tab, reload, bookmark, link from elsewhere) — and Safari's stricter
+ * per-site policy even after one — rejects that, and the video sat paused on
+ * its poster. Like YouTube: retry once, then start muted and say so (the
+ * caller shows an Unmute button while `mutedByPolicy`). The forced mute isn't
+ * saved as the volume preference (only volume persists).
+ */
+export function useAutoplayMutedFallback(
+  videoRef: React.RefObject<HTMLVideoElement | null>,
+  enabled: boolean,
+  streamKey: string,
+): { mutedByPolicy: boolean; unmute: () => void } {
+  const [mutedByPolicy, setMutedByPolicy] = useState(false);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: streamKey is a new <video> (keyed), so the fallback re-arms for it.
+  useEffect(() => {
+    setMutedByPolicy(false);
+    if (!enabled) return;
+    const el = videoRef.current;
+    if (!el) return;
+    let done = false;
+    let timer = 0;
+    const finish = () => {
+      done = true;
+      window.clearTimeout(timer);
+    };
+    const attempt = () => {
+      if (done || !el.paused || el.ended) return;
+      done = true;
+      void el.play().catch((err: unknown) => {
+        if ((err as DOMException)?.name !== "NotAllowedError") return;
+        el.muted = true;
+        void el
+          .play()
+          .then(() => setMutedByPolicy(true))
+          .catch(() => {
+            /* even muted refused (e.g. Low Power Mode): poster + play button */
+          });
+      });
+    };
+    // Give the engine's own autoplay a moment first; step in only if the
+    // element is ready and still hasn't started.
+    const onReady = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(attempt, 600);
+    };
+    el.addEventListener("playing", finish);
+    el.addEventListener("canplay", onReady);
+    if (el.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) onReady();
+    return () => {
+      finish();
+      el.removeEventListener("playing", finish);
+      el.removeEventListener("canplay", onReady);
+    };
+  }, [enabled, streamKey, videoRef]);
+
+  // Any unmute (the button, the player's own control, the M key) ends it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-attach to the keyed <video> of each stream.
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !mutedByPolicy) return;
+    const onVolume = () => {
+      if (!el.muted) setMutedByPolicy(false);
+    };
+    el.addEventListener("volumechange", onVolume);
+    return () => el.removeEventListener("volumechange", onVolume);
+  }, [mutedByPolicy, streamKey, videoRef]);
+
+  const unmute = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.muted = false;
+    setMutedByPolicy(false);
+  }, [videoRef]);
+
+  return { mutedByPolicy, unmute };
 }
 
 /** Autoplay for Shorts / mini on native <video> (muxed + split). */

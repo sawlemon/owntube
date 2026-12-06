@@ -5,6 +5,7 @@ import { useNativeAdapter } from "@/components/player/player-adapters";
 import { usePlayerCaptions } from "@/components/player/player-captions";
 import { PlayerChrome } from "@/components/player/player-chrome";
 import {
+  useAutoplayMutedFallback,
   useMiniPlayerMediaBootstrap,
   useReportVideoIntrinsics,
   useShortsNativeAutoplay,
@@ -331,6 +332,13 @@ export function HlsVodBlock({
   // pref is muted so it can start, unmuted once the viewer has turned sound on.
   useShortsNativeAutoplay(videoRef, shortsShouldPlay, reactKey, shortsMode);
 
+  // Watch-page autoplay the browser blocked with sound: start muted instead.
+  const autoplayFallback = useAutoplayMutedFallback(
+    videoRef,
+    autoplay && !shortsMode && !miniMode,
+    reactKey,
+  );
+
   // Lock-screen / Control Center metadata and transport controls.
   useBackgroundPlayback(videoRef, {
     title,
@@ -446,6 +454,34 @@ export function HlsVodBlock({
         castsItself={hlsAudio.native && !dashSrc}
         castSrc={src}
       />
+      {autoplayFallback.mutedByPolicy ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            autoplayFallback.unmute();
+          }}
+          className="absolute top-3 left-3 z-30 flex items-center gap-2 rounded-full bg-black/75 px-3.5 py-2 text-sm font-semibold text-white shadow-lg backdrop-blur-sm transition hover:bg-black/90"
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden
+          >
+            <title>Muted</title>
+            <path d="M11 5 6 9H2v6h4l5 4V5z" />
+            <path d="m23 9-6 6" />
+            <path d="m17 9 6 6" />
+          </svg>
+          Unmute
+        </button>
+      ) : null}
     </div>
   );
 }
