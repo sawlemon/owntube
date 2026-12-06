@@ -5,9 +5,11 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
@@ -324,22 +326,90 @@ export function VideoActionsMenu({
     setView("main");
   }, []);
 
-  // Outside click / Escape for the popover variant.
+  // The popover is portaled to <body> and fixed to the viewport. Rendered in
+  // place it lived inside the card, so a watched card's opacity (a stacking
+  // context) trapped it under the next card's thumbnail and faded it, and any
+  // overflow-clipping row or shelf could cut it off.
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{
+    top?: number;
+    bottom?: number;
+    right: number;
+    maxHeight: number;
+  } | null>(null);
+  // Below the trigger, right-aligned; flipped above it when the space below
+  // can't hold the menu and the space above is larger.
+  const placeMenu = useCallback(() => {
+    const trigger = rootRef.current?.getBoundingClientRect();
+    if (!trigger) return;
+    // The trigger scrolled away (or its card unmounted): nothing to point at.
+    if (trigger.bottom < 0 || trigger.top > window.innerHeight) {
+      close();
+      return;
+    }
+    const gap = 4;
+    const margin = 8;
+    const height = menuRef.current?.scrollHeight ?? 0;
+    const below = window.innerHeight - trigger.bottom - gap - margin;
+    const above = trigger.top - gap - margin;
+    const right = Math.max(margin, window.innerWidth - trigger.right);
+    setPlace(
+      height > below && above > below
+        ? {
+            bottom: window.innerHeight - trigger.top + gap,
+            right,
+            maxHeight: above,
+          }
+        : { top: trigger.bottom + gap, right, maxHeight: below },
+    );
+  }, [close]);
+
+  // Re-measured when the view (main list / playlist picker) or the list's
+  // contents change the menu's height.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: view and the list contents change the menu's height
+  useLayoutEffect(() => {
+    if (!open || asSheet) {
+      setPlace(null);
+      return;
+    }
+    placeMenu();
+  }, [open, asSheet, view, authed, hoverCapable, actions.playlists.data]);
+
+  // Outside click / Escape for the popover variant. Scrolling (the page or a
+  // shelf) and resizing move the trigger, so the fixed menu follows it rather
+  // than closing: touch browsers scroll a tapped element into view and resize
+  // as their toolbars collapse, which would otherwise close it as it opened.
   useEffect(() => {
     if (!open || asSheet) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) close();
+      const target = e.target as Node;
+      if (
+        !rootRef.current?.contains(target) &&
+        !menuRef.current?.contains(target)
+      )
+        close();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
     };
+    let frame = 0;
+    const follow = (e: Event) => {
+      if (menuRef.current?.contains(e.target as Node)) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(placeMenu);
+    };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", follow, { capture: true, passive: true });
+    window.addEventListener("resize", follow);
     return () => {
+      cancelAnimationFrame(frame);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", follow, { capture: true });
+      window.removeEventListener("resize", follow);
     };
-  }, [open, asSheet, close]);
+  }, [open, asSheet, close, placeMenu]);
 
   // Body scroll lock + Escape for the sheet variant.
   useEffect(() => {
@@ -516,24 +586,39 @@ export function VideoActionsMenu({
         <MoreIcon className="h-5 w-5" />
       </Button>
 
-      {open && !asSheet ? (
-        <div
-          id={menuId}
-          role="menu"
-          className="absolute top-full right-0 z-40 mt-1 w-60 overflow-hidden rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-1 text-sm shadow-lg"
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
-        >
-          {view === "main" ? (
-            <>
-              {reasonLine}
-              {mainList}
-            </>
-          ) : (
-            playlistPicker
-          )}
-        </div>
-      ) : null}
+      {open && !asSheet
+        ? createPortal(
+            <div
+              ref={menuRef}
+              id={menuId}
+              role="menu"
+              className="fixed z-50 w-60 overflow-y-auto overscroll-contain rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] py-1 text-sm text-[hsl(var(--foreground))] shadow-lg"
+              style={
+                place
+                  ? {
+                      top: place.top,
+                      bottom: place.bottom,
+                      right: place.right,
+                      maxHeight: place.maxHeight,
+                    }
+                  : // First frame: measured off-screen before it is placed.
+                    { top: 0, right: 0, visibility: "hidden" }
+              }
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              {view === "main" ? (
+                <>
+                  {reasonLine}
+                  {mainList}
+                </>
+              ) : (
+                playlistPicker
+              )}
+            </div>,
+            document.body,
+          )
+        : null}
 
       {asSheet ? (
         <Sheet
