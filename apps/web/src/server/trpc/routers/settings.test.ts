@@ -30,6 +30,12 @@ describe("settingsRouter", () => {
     const updated = await caller.settings.update({
       theme: "dark",
       visualTheme: "terminal",
+      sponsorBlockModes: {
+        music_offtopic: "auto",
+        poi_highlight: "manual",
+        chapter: "mark",
+        exclusive_access: "off",
+      },
     });
     expect(updated.theme).toBe("dark");
     expect(updated.visualTheme).toBe("terminal");
@@ -37,6 +43,12 @@ describe("settingsRouter", () => {
     const fetched = await caller.settings.get();
     expect(fetched.theme).toBe("dark");
     expect(fetched.visualTheme).toBe("terminal");
+    expect(fetched.sponsorBlockModes).toEqual({
+      music_offtopic: "auto",
+      poi_highlight: "manual",
+      chapter: "mark",
+      exclusive_access: "off",
+    });
 
     const cleared = await caller.settings.clearCaches();
     expect(cleared.ok).toBe(true);

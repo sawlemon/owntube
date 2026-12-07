@@ -74,6 +74,12 @@ import { VideoActionGlyph } from "@/components/videos/video-action-registry";
 import { useWatchProgress } from "@/components/videos/video-membership-context";
 import { castSourceUrl, useCastHandoff } from "@/hooks/use-cast-handoff";
 import { useSponsorBlockAutoSkip } from "@/hooks/use-sponsorblock-auto-skip";
+import {
+  categoryLabel,
+  findSponsorBlockTarget,
+  seekTargetAfterSegment,
+} from "@/lib/sponsorblock";
+import { sponsorBlockModeFor } from "@/lib/sponsorblock-prefs";
 import { cn } from "@/lib/utils";
 import { chapterIndexAt } from "@/lib/video-chapters";
 import { previousAction } from "@/lib/watch-queue-nav";
@@ -463,6 +469,20 @@ export function PlayerChrome({
     isLive && Number.isFinite(duration) && duration > LIVE_EDGE_SECONDS;
   const behindLiveEdge = liveWithDvr && seekPos < duration - LIVE_EDGE_SECONDS;
   const chromeShown = (shortsMode || visible || overControls) && !hold2xUi;
+  const manualSponsorSegment =
+    sponsorBlockPrefs.enabled && !miniMode
+      ? findSponsorBlockTarget(
+          sponsorSegments.filter(
+            (segment) =>
+              sponsorBlockModeFor(sponsorBlockPrefs, segment.category) ===
+              "manual",
+          ),
+          adapter.currentTime,
+        )
+      : undefined;
+  const exclusiveAccess = sponsorSegments.some(
+    (segment) => segment.category === "exclusive_access",
+  );
   const captionText = captions.kind === "tracks" ? captions.activeText : null;
   const currentChapterTitle =
     chapters.length > 1
@@ -499,6 +519,20 @@ export function PlayerChrome({
           chromeShown ? "cursor-default" : "cursor-none",
         )}
       />
+
+      {manualSponsorSegment ? (
+        <button
+          type="button"
+          className="pointer-events-auto absolute right-4 bottom-28 z-30 rounded-md bg-black/90 px-3 py-2 text-xs font-medium text-white ring-1 ring-white/40 hover:bg-neutral-800"
+          onClick={() =>
+            adapter.seek(seekTargetAfterSegment(manualSponsorSegment))
+          }
+        >
+          {manualSponsorSegment.category === "poi_highlight"
+            ? "Jump to highlight"
+            : `Skip: ${categoryLabel(manualSponsorSegment.category)}`}
+        </button>
+      ) : null}
 
       <CaptionOverlay text={captionText} raised={chromeShown} />
 
@@ -794,6 +828,11 @@ export function PlayerChrome({
                 : "pb-2",
             )}
           >
+            {exclusiveAccess ? (
+              <span className="absolute left-4 bottom-full rounded-md bg-black/85 px-2 py-1 text-xs text-white">
+                Exclusive access
+              </span>
+            ) : null}
             <ProgressBar
               current={seekPos}
               duration={adapter.duration}
@@ -801,6 +840,7 @@ export function PlayerChrome({
               chapters={chapters}
               heatmap={isLive ? undefined : heatmap}
               sponsorSegments={sponsorSegments}
+              sponsorBlockPrefs={sponsorBlockPrefs}
               scrubPreview={scrubPreview ?? null}
               completed={watchedCompleted}
               interactive={chromeShown}

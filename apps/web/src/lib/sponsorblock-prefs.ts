@@ -1,9 +1,14 @@
 import { z } from "zod";
 import {
   DEFAULT_SPONSORBLOCK_CATEGORIES,
+  isSponsorBlockInfoCategory,
   normalizeSponsorBlockCategories,
+  SPONSORBLOCK_ALL_CATEGORIES,
   type SponsorBlockCategory,
+  type SponsorBlockMode,
+  type SponsorBlockModes,
   sponsorBlockCategorySchema,
+  sponsorBlockModesSchema,
 } from "@/lib/sponsorblock";
 
 export const sponsorBlockPrefsSchema = z.object({
@@ -12,6 +17,7 @@ export const sponsorBlockPrefsSchema = z.object({
   categories: z
     .array(sponsorBlockCategorySchema)
     .default(DEFAULT_SPONSORBLOCK_CATEGORIES),
+  modes: sponsorBlockModesSchema.optional(),
 });
 
 export type SponsorBlockPrefs = z.infer<typeof sponsorBlockPrefsSchema>;
@@ -43,6 +49,7 @@ export function writeSponsorBlockPrefs(prefs: SponsorBlockPrefs): void {
     const safe = sponsorBlockPrefsSchema.parse({
       enabled: prefs.enabled,
       autoSkip: prefs.autoSkip,
+      modes: prefs.modes,
       categories: normalizeSponsorBlockCategories(prefs.categories),
     });
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(safe));
@@ -55,25 +62,36 @@ export function sponsorBlockPrefsFromAppSettings(settings: {
   sponsorBlockEnabled?: boolean;
   sponsorBlockAutoSkip?: boolean;
   sponsorBlockCategories?: SponsorBlockCategory[];
+  sponsorBlockModes?: SponsorBlockModes;
 }): SponsorBlockPrefs {
   return sponsorBlockPrefsSchema.parse({
     enabled: settings.sponsorBlockEnabled ?? true,
     autoSkip: settings.sponsorBlockAutoSkip ?? true,
+    modes: settings.sponsorBlockModes,
     categories: normalizeSponsorBlockCategories(
       settings.sponsorBlockCategories,
     ),
   });
 }
 
-export function toggleSponsorBlockCategory(
-  categories: SponsorBlockCategory[],
+export function sponsorBlockModeFor(
+  prefs: SponsorBlockPrefs,
   category: SponsorBlockCategory,
+): SponsorBlockMode {
+  const mode =
+    prefs.modes?.[category] ??
+    (prefs.categories.includes(category)
+      ? prefs.autoSkip
+        ? "auto"
+        : "mark"
+      : "off");
+  return mode !== "off" && isSponsorBlockInfoCategory(category) ? "mark" : mode;
+}
+
+export function enabledSponsorBlockCategories(
+  prefs: SponsorBlockPrefs,
 ): SponsorBlockCategory[] {
-  const set = new Set(categories);
-  if (set.has(category)) {
-    set.delete(category);
-  } else {
-    set.add(category);
-  }
-  return normalizeSponsorBlockCategories([...set]);
+  return SPONSORBLOCK_ALL_CATEGORIES.filter(
+    (category) => sponsorBlockModeFor(prefs, category) !== "off",
+  );
 }

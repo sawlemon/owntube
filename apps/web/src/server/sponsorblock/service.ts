@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   findPrefixResponseForVideo,
   normalizeSponsorBlockSegments,
+  SPONSORBLOCK_ACTION_TYPES,
   type SponsorBlockApiSegment,
   type SponsorBlockPrefixVideo,
   type SponsorBlockSegment,
@@ -24,17 +25,6 @@ const FETCH_TIMEOUT_MS = 8_000;
 
 export type SponsorBlockCategory = z.infer<typeof sponsorBlockCategorySchema>;
 
-/** The watch player's default category set — what the cache warmer pre-fetches. */
-export const DEFAULT_SPONSORBLOCK_CATEGORIES: SponsorBlockCategory[] = [
-  "sponsor",
-  "selfpromo",
-  "interaction",
-  "intro",
-  "outro",
-  "preview",
-  "hook",
-];
-
 /** Raw upstream segment objects; normalization happens per read (durationSeconds varies). */
 const rawPayloadSchema = z.object({ segments: z.array(z.unknown()) });
 
@@ -42,7 +32,7 @@ function segmentsCacheKey(
   videoId: string,
   categories: readonly string[],
 ): string {
-  return `sponsorblock:v1:${videoId}:${[...categories].sort().join(",")}`;
+  return `sponsorblock:v2:${videoId}:${[...categories].sort().join(",")}`;
 }
 
 async function fetchRawSegmentsFromApi(
@@ -52,7 +42,7 @@ async function fetchRawSegmentsFromApi(
   const prefix = hashPrefixForVideoId(videoId);
   const params = new URLSearchParams({
     categories: JSON.stringify(categories),
-    actionTypes: JSON.stringify(["skip"]),
+    actionTypes: JSON.stringify(SPONSORBLOCK_ACTION_TYPES),
   });
   const url = `${SPONSORBLOCK_API_BASE}/api/skipSegments/${prefix}?${params}`;
   const res = await fetch(url, {
@@ -85,7 +75,7 @@ function parseRawRow(payloadJson: string): unknown[] | null {
 }
 
 /**
- * Raw skip segments for a video, SQLite-first with serve-stale-and-revalidate
+ * Raw SponsorBlock segments for a video, SQLite-first with serve-stale-and-revalidate
  * (same policy as the proxy caches): the watch page reads locally whenever the
  * warmer — or a previous view — has the row; only a never-seen video blocks on
  * the SponsorBlock API once. Cached raw (unnormalized) so `durationSeconds`

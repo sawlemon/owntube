@@ -1,7 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { defaultPlaybackQualitySchema } from "@/lib/default-playback-quality";
-import { sponsorBlockCategorySchema } from "@/lib/sponsorblock";
+import {
+  sponsorBlockCategorySchema,
+  sponsorBlockModesSchema,
+} from "@/lib/sponsorblock";
 import {
   interactions,
   publishedFeeds,
@@ -56,6 +59,7 @@ const settingsPatchSchema = z.object({
   ).optional(),
   sponsorBlockEnabled: z.boolean().optional(),
   sponsorBlockAutoSkip: z.boolean().optional(),
+  sponsorBlockModes: sponsorBlockModesSchema.optional(),
   sponsorBlockCategories: z.array(sponsorBlockCategorySchema).optional(),
   deArrowEnabled: z.boolean().optional(),
   enableSwipeGestures: withoutDefault(

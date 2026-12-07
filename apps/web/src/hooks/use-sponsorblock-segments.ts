@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import type { SponsorBlockSegment } from "@/lib/sponsorblock";
 import {
+  enabledSponsorBlockCategories,
   readSponsorBlockPrefs,
   type SponsorBlockPrefs,
 } from "@/lib/sponsorblock-prefs";
@@ -30,16 +31,14 @@ export function useSponsorBlockSegments({
     [prefsOverride],
   );
 
+  const categories = enabledSponsorBlockCategories(prefs);
   const queryEnabled =
-    enabled &&
-    prefs.enabled &&
-    videoId.length > 0 &&
-    prefs.categories.length > 0;
+    enabled && prefs.enabled && videoId.length > 0 && categories.length > 0;
 
   const query = trpc.sponsorblock.segments.useQuery(
     {
       videoId,
-      categories: prefs.categories,
+      categories,
       durationSeconds:
         typeof durationSeconds === "number" &&
         Number.isFinite(durationSeconds) &&
@@ -55,7 +54,7 @@ export function useSponsorBlockSegments({
   );
 
   return {
-    segments: query.data ?? [],
+    segments: queryEnabled ? (query.data ?? []) : [],
     isLoading: query.isLoading,
     prefs,
   };
