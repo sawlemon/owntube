@@ -28,6 +28,7 @@ import {
   DEFAULT_SPONSORBLOCK_CATEGORIES,
   normalizeSponsorBlockCategories,
   sponsorBlockCategorySchema,
+  sponsorBlockModesSchema,
 } from "@/lib/sponsorblock";
 import type { AppDb } from "@/server/db/client";
 import { userProfile } from "@/server/db/schema";
@@ -210,6 +211,7 @@ export const appSettingsSchema = z.object({
   /** Automatically skip SponsorBlock segments during playback. */
   sponsorBlockAutoSkip: z.boolean().default(true),
   /** SponsorBlock segment categories to fetch and apply. */
+  sponsorBlockModes: sponsorBlockModesSchema.optional(),
   sponsorBlockCategories: z
     .array(sponsorBlockCategorySchema)
     .default(DEFAULT_SPONSORBLOCK_CATEGORIES),

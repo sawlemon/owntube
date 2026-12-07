@@ -3,7 +3,10 @@
 import { useEffect, useRef } from "react";
 import type { SponsorBlockSegment } from "@/lib/sponsorblock";
 import { decideSponsorBlockSkip } from "@/lib/sponsorblock";
-import type { SponsorBlockPrefs } from "@/lib/sponsorblock-prefs";
+import {
+  type SponsorBlockPrefs,
+  sponsorBlockModeFor,
+} from "@/lib/sponsorblock-prefs";
 
 type PlayerSeekAdapter = {
   currentTime: number;
@@ -31,11 +34,14 @@ export function useSponsorBlockAutoSkip(input: {
   useEffect(() => {
     const decision = decideSponsorBlockSkip({
       currentTime,
-      segments: input.segments,
+      segments: input.segments.filter(
+        (segment) =>
+          sponsorBlockModeFor(input.prefs, segment.category) === "auto",
+      ),
       skippedUuids: skippedRef.current,
       isScrubbing: input.isScrubbing,
       enabled: input.prefs.enabled,
-      autoSkip: input.prefs.autoSkip,
+      autoSkip: true,
       paused,
     });
     if (!decision) return;
@@ -46,8 +52,7 @@ export function useSponsorBlockAutoSkip(input: {
     paused,
     seek,
     input.isScrubbing,
-    input.prefs.autoSkip,
-    input.prefs.enabled,
+    input.prefs,
     input.segments,
   ]);
 }

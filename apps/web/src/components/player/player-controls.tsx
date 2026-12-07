@@ -33,9 +33,14 @@ import { ScrubPreviewOverlay } from "@/components/player/scrub-preview";
 import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
 import {
   categoryLabel,
+  SPONSORBLOCK_CATEGORY_COLORS,
   type SponsorBlockSegment,
   segmentAtTime,
 } from "@/lib/sponsorblock";
+import {
+  type SponsorBlockPrefs,
+  sponsorBlockModeFor,
+} from "@/lib/sponsorblock-prefs";
 import { cn } from "@/lib/utils";
 import { chapterIndexAt, type VideoChapter } from "@/lib/video-chapters";
 import {
@@ -407,6 +412,7 @@ export function ProgressBar({
   chapters,
   heatmap,
   sponsorSegments = [],
+  sponsorBlockPrefs,
   scrubPreview,
   completed = false,
   interactive = true,
@@ -420,6 +426,7 @@ export function ProgressBar({
   /** YouTube's "Most replayed" graph, shown above the bar while it is hovered. */
   heatmap?: VideoHeatmap;
   sponsorSegments?: SponsorBlockSegment[];
+  sponsorBlockPrefs?: SponsorBlockPrefs;
   scrubPreview?: ScrubPreviewConfig | null;
   /** Watched video: paint the played fill green, matching the card's bar. */
   completed?: boolean;
@@ -566,13 +573,35 @@ export function ProgressBar({
     hoverChapterIndex >= 0
       ? (chapters[hoverChapterIndex]?.title ?? null)
       : null;
+  const timelineSponsorSegments = sponsorSegments.filter(
+    (segment) => segment.category !== "exclusive_access",
+  );
   const hoverSponsorSegment =
-    hover !== null && sponsorSegments.length > 0
-      ? segmentAtTime(sponsorSegments, hover)
+    hover === null
+      ? null
+      : (timelineSponsorSegments.find(
+          (segment) =>
+            segment.category === "poi_highlight" &&
+            Math.abs(segment.startSeconds - hover) <= duration * 0.004,
+        ) ?? segmentAtTime(timelineSponsorSegments, hover));
+  const hoverSponsorMode =
+    hoverSponsorSegment && sponsorBlockPrefs
+      ? sponsorBlockModeFor(sponsorBlockPrefs, hoverSponsorSegment.category)
       : null;
   const hoverSponsorLabel = hoverSponsorSegment
-    ? categoryLabel(hoverSponsorSegment.category)
+    ? hoverSponsorSegment.description ||
+      categoryLabel(hoverSponsorSegment.category)
     : null;
+  const hoverSponsorAction =
+    hoverSponsorMode === "auto"
+      ? hoverSponsorSegment?.category === "poi_highlight"
+        ? "Auto-jump"
+        : "Auto-skip"
+      : hoverSponsorMode === "manual"
+        ? hoverSponsorSegment?.category === "poi_highlight"
+          ? "Manual jump"
+          : "Manual skip"
+        : null;
 
   return (
     <div
@@ -686,17 +715,28 @@ export function ProgressBar({
           </div>
         </>
       )}
-      {sponsorSegments.length > 0 && duration > 0
-        ? sponsorSegments.map((seg) => {
+      {Number.isFinite(duration) && duration > 0
+        ? timelineSponsorSegments.map((seg) => {
+            if (seg.startSeconds >= duration) return null;
             const left = pct(seg.startSeconds);
-            const width = pct(seg.endSeconds - seg.startSeconds);
+            const width = Math.min(
+              100 - left,
+              Math.max(pct(seg.endSeconds - seg.startSeconds), 0.35),
+            );
+            const mode = sponsorBlockPrefs
+              ? sponsorBlockModeFor(sponsorBlockPrefs, seg.category)
+              : "mark";
             return (
               <div
                 key={`sb-${seg.uuid}`}
-                className="pointer-events-none absolute top-1/2 h-1.5 -translate-y-1/2 rounded-sm bg-[hsl(var(--primary))]/55 ring-1 ring-[hsl(var(--primary))]/30"
+                className={cn(
+                  "pointer-events-none absolute top-1/2 min-w-px -translate-y-1/2 rounded-sm ring-1 ring-black/50",
+                  mode === "auto" ? "z-[1] h-2" : "h-1.5 opacity-70",
+                )}
                 style={{
                   left: `${left}%`,
-                  width: `${Math.max(width, 0.35)}%`,
+                  width: `${width}%`,
+                  backgroundColor: SPONSORBLOCK_CATEGORY_COLORS[seg.category],
                 }}
                 aria-hidden
               />
@@ -724,8 +764,9 @@ export function ProgressBar({
                 />
               ) : null}
               {hoverSponsorLabel ? (
-                <span className="max-w-[16rem] truncate rounded-md bg-[hsl(var(--primary))]/90 px-2 py-0.5 text-[11px] font-medium text-white shadow ring-1 ring-white/10">
+                <span className="max-w-[16rem] truncate rounded-md bg-black/90 px-2 py-0.5 text-[11px] font-medium text-white shadow ring-1 ring-white/20">
                   {hoverSponsorLabel}
+                  {hoverSponsorAction ? ` · ${hoverSponsorAction}` : null}
                 </span>
               ) : null}
               {hoverChapterTitle ? (
@@ -742,7 +783,7 @@ export function ProgressBar({
         : null}
       <div
         className={cn(
-          "pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 shadow ring-2 ring-black/40 transition-opacity group-hover/scrub:opacity-100",
+          "pointer-events-none absolute top-1/2 z-[2] h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-0 shadow ring-2 ring-black/40 transition-opacity group-hover/scrub:opacity-100",
           playedClass,
         )}
         style={{ left: `${pct(current)}%` }}

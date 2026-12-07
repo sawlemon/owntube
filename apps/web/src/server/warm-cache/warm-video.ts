@@ -1,9 +1,7 @@
+import { DEFAULT_SPONSORBLOCK_CATEGORIES } from "@/lib/sponsorblock";
 import { fetchVideoComments, fetchVideoDetail } from "@/server/catalog";
 import type { AppDb } from "@/server/db/client";
-import {
-  DEFAULT_SPONSORBLOCK_CATEGORIES,
-  getSponsorBlockSegments,
-} from "@/server/sponsorblock/service";
+import { getSponsorBlockSegments } from "@/server/sponsorblock/service";
 
 export type WarmVideoOptions = {
   /**

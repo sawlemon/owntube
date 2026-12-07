@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** Skip-type categories supported in v1 (excludes filler by default). */
+/** Skip-type categories supported by the web player. */
 export const sponsorBlockCategorySchema = z.enum([
   "sponsor",
   "selfpromo",
@@ -9,7 +9,11 @@ export const sponsorBlockCategorySchema = z.enum([
   "outro",
   "preview",
   "hook",
+  "music_offtopic",
   "filler",
+  "poi_highlight",
+  "chapter",
+  "exclusive_access",
 ]);
 
 export type SponsorBlockCategory = z.infer<typeof sponsorBlockCategorySchema>;
@@ -37,8 +41,61 @@ export const SPONSORBLOCK_CATEGORY_LABELS: Record<
   outro: "Outro",
   preview: "Preview / recap",
   hook: "Hook",
+  music_offtopic: "Non-music in music videos",
   filler: "Filler (aggressive)",
+  poi_highlight: "Highlight",
+  chapter: "Community chapters",
+  exclusive_access: "Exclusive access",
 };
+
+export const SPONSORBLOCK_CATEGORY_COLORS: Record<
+  SponsorBlockCategory,
+  string
+> = {
+  sponsor: "#00d400",
+  selfpromo: "#ffff00",
+  interaction: "#d65cff",
+  intro: "#00ffff",
+  outro: "#657bff",
+  preview: "#38b6ff",
+  hook: "#91a7d6",
+  music_offtopic: "#ff9900",
+  filler: "#a874ff",
+  poi_highlight: "#ff4c9e",
+  chapter: "#ffd983",
+  exclusive_access: "#37c99a",
+};
+
+export const sponsorBlockModeSchema = z.enum(["off", "mark", "manual", "auto"]);
+export const sponsorBlockModesSchema = z.partialRecord(
+  sponsorBlockCategorySchema,
+  sponsorBlockModeSchema,
+);
+export type SponsorBlockMode = z.infer<typeof sponsorBlockModeSchema>;
+export type SponsorBlockModes = z.infer<typeof sponsorBlockModesSchema>;
+
+export function isSponsorBlockInfoCategory(
+  category: SponsorBlockCategory,
+): boolean {
+  return category === "chapter" || category === "exclusive_access";
+}
+
+export const SPONSORBLOCK_ACTION_TYPES = [
+  "skip",
+  "poi",
+  "chapter",
+  "full",
+] as const;
+type SponsorBlockAction = (typeof SPONSORBLOCK_ACTION_TYPES)[number];
+
+function sponsorBlockAction(
+  category: SponsorBlockCategory,
+): SponsorBlockAction {
+  if (category === "poi_highlight") return "poi";
+  if (category === "chapter") return "chapter";
+  if (category === "exclusive_access") return "full";
+  return "skip";
+}
 
 export const SPONSORBLOCK_HASH_PREFIX_LENGTH = 4;
 
@@ -47,6 +104,7 @@ export type SponsorBlockSegment = {
   category: SponsorBlockCategory;
   startSeconds: number;
   endSeconds: number;
+  description?: string;
 };
 
 export type SponsorBlockApiSegment = {
@@ -54,6 +112,7 @@ export type SponsorBlockApiSegment = {
   UUID?: string;
   category?: string;
   actionType?: string;
+  description?: string;
 };
 
 export type SponsorBlockPrefixVideo = {
@@ -97,31 +156,40 @@ export function normalizeSponsorBlockSegments(
 
   const parsed: SponsorBlockSegment[] = [];
   for (const row of rawSegments) {
-    if (row.actionType && row.actionType !== "skip") continue;
     const category = parseCategory(row.category);
     if (!category || !categorySet.has(category)) continue;
-    const pair = row.segment;
-    if (!Array.isArray(pair) || pair.length < 2) continue;
-    const startSeconds = Number(pair[0]);
-    const endSeconds = Number(pair[1]);
-    if (
-      !Number.isFinite(startSeconds) ||
-      !Number.isFinite(endSeconds) ||
-      endSeconds <= startSeconds
-    ) {
+    const action = sponsorBlockAction(category);
+    if ((row.actionType ?? "skip") !== action) continue;
+    const uuid = typeof row.UUID === "string" ? row.UUID.trim() : "";
+    if (!uuid) continue;
+    if (action === "full") {
+      parsed.push({ uuid, category, startSeconds: 0, endSeconds: 0 });
       continue;
     }
-    const uuid = row.UUID?.trim();
-    if (!uuid) continue;
+    const pair = row.segment;
+    if (!Array.isArray(pair) || pair.length < 1) continue;
+    const startSeconds = pair[0];
+    if (!Number.isFinite(startSeconds)) continue;
+    if (action === "poi") {
+      if (startSeconds < 0 || (maxEnd !== null && startSeconds >= maxEnd))
+        continue;
+      parsed.push({ uuid, category, startSeconds, endSeconds: startSeconds });
+      continue;
+    }
+    const endSeconds = pair[1];
+    if (!Number.isFinite(endSeconds) || endSeconds <= startSeconds) continue;
     const clampedEnd =
-      maxEnd !== null ? Math.min(endSeconds, maxEnd) : endSeconds;
-    const clampedStart = Math.max(0, Math.min(startSeconds, clampedEnd));
+      maxEnd === null ? endSeconds : Math.min(endSeconds, maxEnd);
+    const clampedStart = Math.max(0, startSeconds);
     if (clampedEnd <= clampedStart) continue;
     parsed.push({
       uuid,
       category,
       startSeconds: clampedStart,
       endSeconds: clampedEnd,
+      ...(action === "chapter" && typeof row.description === "string"
+        ? { description: row.description.trim() }
+        : {}),
     });
   }
 
@@ -156,7 +224,9 @@ export function categoryLabel(category: SponsorBlockCategory): string {
 const SKIP_EPSILON_SECONDS = 0.05;
 
 export function seekTargetAfterSegment(segment: SponsorBlockSegment): number {
-  return segment.endSeconds + SKIP_EPSILON_SECONDS;
+  return segment.category === "poi_highlight"
+    ? segment.startSeconds
+    : segment.endSeconds + SKIP_EPSILON_SECONDS;
 }
 
 export type SponsorBlockSkipDecision = {
@@ -176,12 +246,32 @@ export function decideSponsorBlockSkip(input: {
   if (!input.enabled || !input.autoSkip || input.paused || input.isScrubbing) {
     return null;
   }
-  const active = segmentAtTime(input.segments, input.currentTime);
-  if (!active || input.skippedUuids.has(active.uuid)) return null;
+  const active = findSponsorBlockTarget(
+    input.segments,
+    input.currentTime,
+    input.skippedUuids,
+  );
+  if (!active) return null;
   return {
     segment: active,
     seekTo: seekTargetAfterSegment(active),
   };
+}
+
+export function findSponsorBlockTarget(
+  segments: readonly SponsorBlockSegment[],
+  time: number,
+  skipped: ReadonlySet<string> = new Set(),
+): SponsorBlockSegment | undefined {
+  if (!Number.isFinite(time)) return undefined;
+  return segments.find(
+    (segment) =>
+      !skipped.has(segment.uuid) &&
+      !isSponsorBlockInfoCategory(segment.category) &&
+      (segment.category === "poi_highlight"
+        ? time < segment.startSeconds
+        : time >= segment.startSeconds && time < segment.endSeconds),
+  );
 }
 
 export function normalizeSponsorBlockCategories(

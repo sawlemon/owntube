@@ -2,13 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   decideSponsorBlockSkip,
   findPrefixResponseForVideo,
+  findSponsorBlockTarget,
+  normalizeSponsorBlockCategories,
   normalizeSponsorBlockSegments,
+  seekTargetAfterSegment,
   segmentAtTime,
 } from "@/lib/sponsorblock";
 import {
   hashPrefixForVideoId,
   sha256VideoIdHex,
 } from "@/lib/sponsorblock-hash";
+import {
+  enabledSponsorBlockCategories,
+  sponsorBlockModeFor,
+  sponsorBlockPrefsFromAppSettings,
+} from "@/lib/sponsorblock-prefs";
 
 const TEST_VIDEO_ID = "dQw4w9WgXcQ";
 
@@ -150,6 +158,32 @@ describe("decideSponsorBlockSkip", () => {
     { categories: ["sponsor"] },
   );
 
+  it("only skips non-music segments when the category is selected", () => {
+    const raw = [
+      {
+        segment: [0, 21],
+        UUID: "test-non-music",
+        category: "music_offtopic",
+        actionType: "skip",
+      },
+    ];
+    const decisionFor = (categories?: string[]) =>
+      decideSponsorBlockSkip({
+        currentTime: 8,
+        segments: normalizeSponsorBlockSegments(raw, {
+          categories: normalizeSponsorBlockCategories(categories),
+        }),
+        skippedUuids: new Set(),
+        isScrubbing: false,
+        enabled: true,
+        autoSkip: true,
+        paused: false,
+      });
+
+    expect(decisionFor()).toBeNull();
+    expect(decisionFor(["music_offtopic"])?.seekTo).toBeGreaterThan(21);
+  });
+
   it("skips when inside segment and enabled", () => {
     const decision = decideSponsorBlockSkip({
       currentTime: 12,
@@ -213,5 +247,95 @@ describe("decideSponsorBlockSkip", () => {
         paused: true,
       }),
     ).toBeNull();
+  });
+});
+
+describe("SponsorBlock category modes", () => {
+  it("preserves legacy category selections and their auto-skip setting", () => {
+    const prefs = sponsorBlockPrefsFromAppSettings({
+      sponsorBlockCategories: ["sponsor", "intro"],
+      sponsorBlockAutoSkip: false,
+      sponsorBlockModes: { music_offtopic: "auto", intro: "off" },
+    });
+    expect(sponsorBlockModeFor(prefs, "sponsor")).toBe("mark");
+    expect(sponsorBlockModeFor(prefs, "music_offtopic")).toBe("auto");
+    expect(enabledSponsorBlockCategories(prefs)).toEqual([
+      "sponsor",
+      "music_offtopic",
+    ]);
+  });
+
+  it("leaves every category off if all selected categories are switched off", () => {
+    const prefs = sponsorBlockPrefsFromAppSettings({
+      sponsorBlockCategories: ["sponsor"],
+      sponsorBlockModes: { sponsor: "off" },
+    });
+    expect(enabledSponsorBlockCategories(prefs)).toEqual([]);
+  });
+
+  it("does not allow chapters or whole-video labels to trigger a skip", () => {
+    const prefs = sponsorBlockPrefsFromAppSettings({
+      sponsorBlockModes: { chapter: "auto", exclusive_access: "manual" },
+    });
+    expect(sponsorBlockModeFor(prefs, "chapter")).toBe("mark");
+    expect(sponsorBlockModeFor(prefs, "exclusive_access")).toBe("mark");
+    const marks = normalizeSponsorBlockSegments(
+      [
+        {
+          UUID: "test-chapter",
+          category: "chapter",
+          actionType: "chapter",
+          segment: [2, 10],
+          description: " Chapter title ",
+        },
+        {
+          UUID: "test-full",
+          category: "exclusive_access",
+          actionType: "full",
+          segment: [0, 0],
+        },
+      ],
+      { categories: enabledSponsorBlockCategories(prefs) },
+    );
+    expect(marks).toHaveLength(2);
+    expect(segmentAtTime(marks, 4)?.description).toBe("Chapter title");
+    expect(findSponsorBlockTarget(marks, 4)).toBeUndefined();
+  });
+
+  it("jumps to a highlight rather than treating it as a range to skip", () => {
+    const marks = normalizeSponsorBlockSegments(
+      [
+        {
+          UUID: "test-highlight",
+          category: "poi_highlight",
+          actionType: "poi",
+          segment: [42],
+        },
+      ],
+      { categories: ["poi_highlight"], durationSeconds: 60 },
+    );
+    const highlight = findSponsorBlockTarget(marks, 8);
+    expect(highlight && seekTargetAfterSegment(highlight)).toBe(42);
+    expect(findSponsorBlockTarget(marks, 42)).toBeUndefined();
+    expect(
+      findSponsorBlockTarget(marks, 8, new Set(["test-highlight"])),
+    ).toBeUndefined();
+  });
+
+  it("finds an overlapping segment that has not already been skipped", () => {
+    const marks = normalizeSponsorBlockSegments(
+      [
+        { UUID: "test-intro", category: "intro", segment: [0, 10] },
+        {
+          UUID: "test-non-music",
+          category: "music_offtopic",
+          segment: [5, 21],
+        },
+      ],
+      { categories: ["intro", "music_offtopic"] },
+    );
+    expect(
+      findSponsorBlockTarget(marks, 8, new Set(["test-intro"]))?.uuid,
+    ).toBe("test-non-music");
   });
 });

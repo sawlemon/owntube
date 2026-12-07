@@ -33,12 +33,15 @@ import {
   type QuickAction,
 } from "@/lib/quick-actions";
 import {
+  isSponsorBlockInfoCategory,
   SPONSORBLOCK_ALL_CATEGORIES,
+  SPONSORBLOCK_CATEGORY_COLORS,
   SPONSORBLOCK_CATEGORY_LABELS,
+  sponsorBlockModeSchema,
 } from "@/lib/sponsorblock";
 import {
+  sponsorBlockModeFor,
   sponsorBlockPrefsFromAppSettings,
-  toggleSponsorBlockCategory,
   writeSponsorBlockPrefs,
 } from "@/lib/sponsorblock-prefs";
 import { TRENDING_REGION_OPTIONS } from "@/lib/trending-regions";
@@ -135,6 +138,7 @@ type SettingsPanelProps = {
 export function SettingsPanel({ initial }: SettingsPanelProps) {
   const { settings, save, state, error } = useSettingsPatch();
   const s: AppSettings = settings ?? initial;
+  const sponsorBlockPrefs = sponsorBlockPrefsFromAppSettings(s);
 
   // The account's values win over whatever this browser remembered.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, on open.
@@ -280,56 +284,71 @@ export function SettingsPanel({ initial }: SettingsPanelProps) {
               >
                 SponsorBlock
               </a>
-              , shown on the player timeline.
+              . Timeline colors match the categories below; thicker marks
+              indicate auto-skip or auto-jump.
             </>
           }
         >
           <ToggleRow
-            title="Show segments"
+            title="Enable SponsorBlock"
             checked={s.sponsorBlockEnabled}
             onChange={(v) => set({ sponsorBlockEnabled: v })}
           />
-          <ToggleRow
-            title="Skip segments automatically"
-            checked={s.sponsorBlockAutoSkip}
-            disabled={!s.sponsorBlockEnabled}
-            onChange={(v) => set({ sponsorBlockAutoSkip: v })}
-          />
-          <SettingRow
-            stack
-            title="Categories"
-            disabled={!s.sponsorBlockEnabled}
-          >
-            <div className="flex flex-wrap gap-2">
-              {SPONSORBLOCK_ALL_CATEGORIES.map((category) => {
-                const on = s.sponsorBlockCategories.includes(category);
-                return (
-                  <button
-                    key={category}
-                    type="button"
-                    aria-pressed={on}
+          {SPONSORBLOCK_ALL_CATEGORIES.map((category) => {
+            const label = SPONSORBLOCK_CATEGORY_LABELS[category];
+            const infoOnly = isSponsorBlockInfoCategory(category);
+            const highlight = category === "poi_highlight";
+            return (
+              <SettingRow
+                key={category}
+                title={label}
+                disabled={!s.sponsorBlockEnabled}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: SPONSORBLOCK_CATEGORY_COLORS[category],
+                    }}
+                    aria-hidden
+                  />
+                  <select
+                    className={selectClassName}
+                    aria-label={label}
                     disabled={!s.sponsorBlockEnabled}
-                    onClick={() =>
+                    value={sponsorBlockModeFor(sponsorBlockPrefs, category)}
+                    onChange={(event) =>
                       set({
-                        sponsorBlockCategories: toggleSponsorBlockCategory(
-                          s.sponsorBlockCategories,
-                          category,
-                        ),
+                        sponsorBlockModes: {
+                          ...s.sponsorBlockModes,
+                          [category]: sponsorBlockModeSchema.parse(
+                            event.currentTarget.value,
+                          ),
+                        },
                       })
                     }
-                    className={cn(
-                      "rounded-full border px-3 py-1 text-xs font-medium transition disabled:cursor-not-allowed",
-                      on
-                        ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))]/12 text-[hsl(var(--primary))]"
-                        : "border-[hsl(var(--border))] text-[hsl(var(--muted-foreground))] hover:text-[hsl(var(--foreground))]",
-                    )}
                   >
-                    {SPONSORBLOCK_CATEGORY_LABELS[category]}
-                  </button>
-                );
-              })}
-            </div>
-          </SettingRow>
+                    <option value="off">Off</option>
+                    <option value="mark">
+                      {category === "exclusive_access"
+                        ? "Show label"
+                        : "Mark only"}
+                    </option>
+                    {!infoOnly ? (
+                      <>
+                        <option value="manual">
+                          {highlight ? "Manual jump" : "Manual skip"}
+                        </option>
+                        <option value="auto">
+                          {highlight ? "Auto-jump" : "Auto-skip"}
+                        </option>
+                      </>
+                    ) : null}
+                  </select>
+                </div>
+              </SettingRow>
+            );
+          })}
         </SettingsSection>
 
         <SettingsSection
