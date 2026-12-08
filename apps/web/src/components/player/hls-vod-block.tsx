@@ -275,6 +275,7 @@ export function HlsVodBlock({
       : { kind: "none" };
 
   const adapter = useNativeAdapter({
+    mediaKey: reactKey,
     videoRef,
     audioRef,
     externalVolume: volume,

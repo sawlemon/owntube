@@ -235,7 +235,7 @@ export function PlayerChrome({
     adapter,
     segments: sponsorSegments,
     prefs: sponsorBlockPrefs,
-    isScrubbing: scrub !== null,
+    isScrubbing: scrub !== null || keyScrub !== null,
     videoId,
   });
 

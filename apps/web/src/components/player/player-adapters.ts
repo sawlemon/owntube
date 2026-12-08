@@ -22,6 +22,7 @@ export function useNativeAdapter(opts: {
    * use-cast-handoff.ts).
    */
   castSelf?: boolean;
+  mediaKey?: string;
 }): PlayerAdapter {
   const { videoRef, audioRef, externalVolume, setExternalVolume } = opts;
   const [, force] = useState(0);
@@ -103,6 +104,7 @@ export function useNativeAdapter(opts: {
     videoRef.current,
   ]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new media key replaces the element under the same ref.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -110,6 +112,8 @@ export function useNativeAdapter(opts: {
       "play",
       "pause",
       "timeupdate",
+      "seeking",
+      "seeked",
       "durationchange",
       "loadedmetadata",
       "progress",
@@ -122,7 +126,7 @@ export function useNativeAdapter(opts: {
     return () => {
       for (const e of events) v.removeEventListener(e, bump);
     };
-  }, [videoRef, bump]);
+  }, [videoRef, bump, opts.mediaKey]);
 
   // Only Shorts treat element mute as a preference (their autoplay hook
   // changes it directly). On watch pages an engine or browser mute must not
@@ -302,6 +306,7 @@ export function useNativeAdapter(opts: {
     waiting:
       v?.readyState !== undefined && v.readyState < 3 && !(v?.paused ?? true),
     canPlay: (v?.readyState ?? 0) >= 2,
+    seeking: v?.seeking ?? false,
     duration,
     currentTime: v?.currentTime ?? 0,
     bufferedEnd: buffered,

@@ -21,6 +21,7 @@ export type PlayerAdapter = {
   paused: boolean;
   waiting: boolean;
   canPlay: boolean;
+  seeking: boolean;
   duration: number;
   currentTime: number;
   bufferedEnd: number;
