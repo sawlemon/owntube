@@ -39,6 +39,7 @@ import {
   playerPayloadFromDetail,
   previewStreamFromDetail,
 } from "@/lib/watch-playback";
+import { watchUpNext } from "@/lib/watch-up-next";
 import { readWatchParams, type WatchParams } from "@/lib/youtube-url";
 import { watchHref } from "@/lib/yt-routes";
 import { auth } from "@/server/auth";
@@ -195,6 +196,9 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       .slice(0, 20);
     sidebarFromFeedFallback = sidebarVideos.length > 0;
   }
+  // The first visible related suggestion drives the player's Up next control and
+  // end-of-video autoplay. Passing it explicitly keeps the watch queue intact.
+  const upNext = watchUpNext(sidebarVideos);
   const videoPayload = detail ? playerPayloadFromDetail(detail) : null;
   // Subtitle tracks, signed gateway WebVTT, human-authored and automatic. The
   // start track follows the account's caption language (lib/caption-default).
@@ -368,6 +372,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                   (userSettings?.autoplayOnWatch ?? true) && !videoWatched
                 }
                 autoplayNextDefault={userSettings?.autoplayNext}
+                upNext={upNext}
                 sponsorBlockPrefs={
                   userSettings && !isLive
                     ? sponsorBlockPrefsFromAppSettings(userSettings)
