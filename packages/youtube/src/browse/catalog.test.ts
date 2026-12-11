@@ -12,9 +12,32 @@ import { createReplayFetch } from "../fixtures/replay-fetch.ts";
 import { readFixture } from "../fixtures/store.ts";
 import { classifyPlayability } from "../playability.ts";
 import type { RawPlayerResponse } from "../player.ts";
-import { Catalog, decodeSuggestions, heatmapOf } from "./catalog.ts";
+import {
+  Catalog,
+  decodeSuggestions,
+  heatmapOf,
+  optionalWithin,
+} from "./catalog.ts";
 
 beforeAll(() => Log.setLevel(Log.Level.NONE));
+
+describe("optional video metadata", () => {
+  it("returns undefined without waiting for a slow request", async () => {
+    let resolve!: (value: string) => void;
+    const slow = new Promise<string>((done) => {
+      resolve = done;
+    });
+
+    await expect(optionalWithin(slow, 1)).resolves.toBeUndefined();
+    resolve("late");
+  });
+
+  it("keeps a response that arrives before the deadline", async () => {
+    await expect(optionalWithin(Promise.resolve("ready"), 1_000)).resolves.toBe(
+      "ready",
+    );
+  });
+});
 
 /** A Catalog answering only from a recorded corpus entry. */
 async function replayed(id: string): Promise<Catalog> {
