@@ -11,6 +11,7 @@ function youtube(
   options: YouTubeOptions = {},
 ) {
   const asked: string[] = [];
+  let visitor = 0;
   const poTokens: Record<string, string | undefined> = {};
   const fetch: typeof globalThis.fetch = async (_input, init) => {
     const body = JSON.parse(String(init?.body)) as {
@@ -20,19 +21,24 @@ function youtube(
     const client = body.context.client.clientName;
     asked.push(client);
     poTokens[client] = body.serviceIntegrityDimensions?.poToken;
+    const configured = answers[client];
+    const answer = Array.isArray(configured) ? configured.shift() : configured;
     return new Response(
-      JSON.stringify(
-        answers[client] ?? { playabilityStatus: { status: "ERROR" } },
-      ),
+      JSON.stringify(answer ?? { playabilityStatus: { status: "ERROR" } }),
     );
   };
   const egress: Egress = { fetch: () => fetch, close: async () => {} };
   const pool = new SessionPool({
     egress,
-    createVisitorData: async () => "VD",
+    createVisitorData: async () => `VD${++visitor}`,
     loadPlayer: async () => new Player("p", 1),
   });
-  return { yt: new YouTube(pool, options), asked, poTokens };
+  return {
+    yt: new YouTube(pool, options),
+    asked,
+    poTokens,
+    visitors: () => visitor,
+  };
 }
 
 const ok = {
@@ -108,6 +114,43 @@ describe("YouTube.playable", () => {
     const result = await yt.playable("KSzKwXPb82c");
     expect(result.identity.name).toBe("WEB");
     expect(result.unplayable?.kind).toBe("bot-check");
+  });
+
+  it("retries a session refusal once with a fresh identity", async () => {
+    const { yt, asked, visitors } = youtube({
+      VISIONOS: [
+        {
+          playabilityStatus: {
+            status: "LOGIN_REQUIRED",
+            reason: "Sign in to confirm you're not a bot",
+          },
+        },
+        ok,
+      ],
+    });
+
+    const result = await yt.playable("xxxxxxxxxxx");
+
+    expect(result.unplayable).toBeNull();
+    expect(asked).toEqual(["VISIONOS", "VISIONOS"]);
+    expect(visitors()).toBe(2);
+  });
+
+  it("returns a continuing session refusal after one fresh retry", async () => {
+    const { yt, asked, visitors } = youtube({
+      VISIONOS: {
+        playabilityStatus: {
+          status: "LOGIN_REQUIRED",
+          reason: "Sign in to confirm you're not a bot",
+        },
+      },
+    });
+
+    expect((await yt.playable("xxxxxxxxxxx")).unplayable?.kind).toBe(
+      "bot-check",
+    );
+    expect(asked).toEqual(["VISIONOS", "VISIONOS"]);
+    expect(visitors()).toBe(2);
   });
 
   it("sends WEB a PO token bound to the video", async () => {
@@ -239,19 +282,19 @@ describe("YouTube.playable sharing", () => {
     });
     for (const id of ["v1xxxxxxxxx", "v2xxxxxxxxx", "v3xxxxxxxxx"])
       await yt.playable(id);
-    expect(asked).toHaveLength(3);
-    // Paused: the last refusal answers, nothing is asked.
+    expect(asked).toHaveLength(6);
+    // Each video got one fresh-session retry; then the wall pauses all asking.
     expect((await yt.playable("v4xxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toHaveLength(3);
-    // After the pause one more refusal pauses again, for twice as long.
+    expect(asked).toHaveLength(6);
+    // After the pause one request and its retry pause again, for twice as long.
     now = 61_000;
     await yt.playable("v5xxxxxxxxx");
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(8);
     now = 61_000 + 119_000;
     await yt.playable("v6xxxxxxxxx");
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(8);
     expect(lines).toEqual([
       expect.stringContaining("not asking for 60 s"),
       expect.stringContaining("not asking for 120 s"),
@@ -265,6 +308,6 @@ describe("YouTube.playable sharing", () => {
     expect((await yt.playable("v9xxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toHaveLength(7);
+    expect(asked).toHaveLength(13);
   });
 });

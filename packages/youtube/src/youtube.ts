@@ -133,7 +133,10 @@ export class YouTube {
     }
     const entry: Answer = {
       at: this.#now(),
-      answer: this.#ask(videoId, reloadToken ? { reloadToken } : {}),
+      answer: this.#askWithFreshSession(
+        videoId,
+        reloadToken ? { reloadToken } : {},
+      ),
     };
     this.#answers.set(videoId, entry);
     this.#sweepAnswers();
@@ -145,6 +148,21 @@ export class YouTube {
     }
     this.#heard(entry.settled);
     return entry.settled;
+  }
+
+  /**
+   * A session refusal is not a verdict on the video. Retire that identity and
+   * retry once now, instead of making the viewer retry the watch page until the
+   * pool accumulates enough unrelated strikes to rotate it.
+   */
+  async #askWithFreshSession(
+    videoId: string,
+    options: { reloadToken?: string },
+  ): Promise<Playable> {
+    const first = await this.#ask(videoId, options);
+    if (!refusesSession(first.unplayable)) return first;
+    this.#pool.retire(first.session);
+    return this.#ask(videoId, options);
   }
 
   async #ask(
