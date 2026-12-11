@@ -56,6 +56,26 @@ export type PlayerSource = (
   videoId: string,
 ) => Promise<{ raw: RawPlayerResponse; unplayable: Unplayable | null }>;
 
+const OPTIONAL_VIDEO_PAGE_TIMEOUT_MS = 3_000;
+
+export async function optionalWithin<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export class Catalog {
   readonly #yt: () => Promise<Innertube>;
   readonly #player: PlayerSource;
@@ -82,9 +102,12 @@ export class Catalog {
       }),
       // Only for the microformat: WEB's player response carries the exact publish
       // time (and a stream's start) even when it will not play without a token.
-      yt
-        .getBasicInfo(videoId, { client: "WEB" })
-        .catch(() => undefined),
+      // It is optional metadata, so a slow WEB response must not hold the playable
+      // page behind the egress timeout.
+      optionalWithin(
+        yt.getBasicInfo(videoId, { client: "WEB" }),
+        OPTIONAL_VIDEO_PAGE_TIMEOUT_MS,
+      ),
     ]);
     // youtubei.js's own page model, over our player response and its page data.
     const info = new YT.VideoInfo(
