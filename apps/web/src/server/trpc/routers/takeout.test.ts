@@ -27,9 +27,6 @@ describe("parseTakeoutDate", () => {
     expect(parseTakeoutDate("Jan 1, 2026, 10:00:00 AM CET")).toBe(
       at("2026-01-01T09:00:00Z"),
     );
-    expect(parseTakeoutDate("Dec 3, 2025, 9:15:02\u202fPM IST")).toBe(
-      at("2025-12-03T15:45:02Z"),
-    );
     expect(parseTakeoutDate("Mar 5, 2026, 12:30:00 AM UTC")).toBe(
       at("2026-03-05T00:30:00Z"),
     );
@@ -42,6 +39,19 @@ describe("parseTakeoutDate", () => {
     expect(parseTakeoutDate("14 Feb 2026, 23:01:00 GMT")).toBe(
       at("2026-02-14T23:01:00Z"),
     );
+  });
+
+  it("reads an ambiguous zone in the importer's time zone", () => {
+    // CST is US Central or China Standard: the importer's zone decides.
+    expect(
+      parseTakeoutDate("Jan 1, 2026, 10:00:00 AM CST", "Asia/Shanghai"),
+    ).toBe(at("2026-01-01T02:00:00Z"));
+    expect(
+      parseTakeoutDate("Jul 1, 2026, 10:00:00 AM CST", "America/Chicago"),
+    ).toBe(at("2026-07-01T15:00:00Z"));
+    expect(
+      parseTakeoutDate("Dec 3, 2025, 9:15:02 PM IST", "Asia/Kolkata"),
+    ).toBe(at("2025-12-03T15:45:02Z"));
   });
 
   it("reads an unknown zone the same way every time", () => {

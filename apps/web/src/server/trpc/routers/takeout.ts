@@ -13,6 +13,12 @@ import { protectedProcedure, router } from "@/server/trpc/init";
 const takeoutInputSchema = z.object({
   payloadJson: z.string().min(2),
   replaceExisting: z.boolean().default(false),
+  /**
+   * The importer's IANA time zone (the browser's). Takeout's HTML writes
+   * dates in the account's zone with an abbreviation that can be ambiguous
+   * (CST, IST, BST); those, and unknown ones, are read in this zone.
+   */
+  timeZone: z.string().max(64).optional(),
 });
 const takeoutSubscriptionsInputSchema = z.object({
   payloadCsv: z.string().min(2),
@@ -102,14 +108,12 @@ const ZONE_OFFSETS: Record<string, number> = {
   utc: 0,
   gmt: 0,
   wet: 0,
-  bst: 60,
   west: 60,
   cet: 60,
   cest: 120,
   eet: 120,
   eest: 180,
   msk: 180,
-  ist: 330,
   sgt: 480,
   hkt: 480,
   jst: 540,
@@ -120,7 +124,6 @@ const ZONE_OFFSETS: Record<string, number> = {
   nzdt: 780,
   est: -300,
   edt: -240,
-  cst: -360,
   cdt: -300,
   mst: -420,
   mdt: -360,
@@ -135,10 +138,41 @@ const ZONE_OFFSETS: Record<string, number> = {
  * always gives the same time (an unknown zone reads as UTC), so a re-import
  * finds the plays it already added.
  */
-export function parseTakeoutDate(raw: string): number | null {
-  const direct = Date.parse(raw);
-  if (Number.isFinite(direct)) return Math.floor(direct / 1000);
+/** Minutes the zone is ahead of UTC at that instant, or null if unknown. */
+function zoneOffsetMinutes(timeZone: string, utcMs: number): number | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    }).formatToParts(utcMs);
+    const get = (t: string) =>
+      Number(parts.find((p) => p.type === t)?.value ?? Number.NaN);
+    const asUtc = Date.UTC(
+      get("year"),
+      get("month") - 1,
+      get("day"),
+      get("hour"),
+      get("minute"),
+      get("second"),
+    );
+    return Number.isFinite(asUtc) ? Math.round((asUtc - utcMs) / 60_000) : null;
+  } catch {
+    return null;
+  }
+}
 
+export function parseTakeoutDate(
+  raw: string,
+  timeZone?: string,
+): number | null {
+  // Takeout's own formats first: the engine's Date.parse guesses at zone
+  // abbreviations (it reads CST as US Central) and ignores the importer's.
   const normalized = raw
     .toLowerCase()
     .replace(/[\u00a0\u202f]/g, " ")
@@ -153,7 +187,10 @@ export function parseTakeoutDate(raw: string): number | null {
     /([a-zéû]+) (\d{1,2}) (\d{4}) (\d{1,2}):(\d{2})(?::(\d{2}))?(?: ?([ap]m))?(?: ([a-z]{2,5}))?/,
   );
   const m = dayFirst ?? monthFirst;
-  if (!m) return null;
+  if (!m) {
+    const direct = Date.parse(raw);
+    return Number.isFinite(direct) ? Math.floor(direct / 1000) : null;
+  }
   const [dayText, monthText] = dayFirst ? [m[1], m[2]] : [m[2], m[1]];
 
   const monthMap: Record<string, number> = {
@@ -213,9 +250,20 @@ export function parseTakeoutDate(raw: string): number | null {
   if (meridiem === "am" && hour === 12) hour = 0;
   const month = monthMap[monthToken];
   if (month == null) return null;
-  const offset = ZONE_OFFSETS[m[8] ?? ""] ?? 0;
-  const utc = Date.UTC(year, month, day, hour, minute, second);
-  return Math.floor(utc / 1000) - offset * 60;
+  const wall = Date.UTC(year, month, day, hour, minute, second);
+  // Unambiguous abbreviation: its own offset. Otherwise (CST, IST, BST, or
+  // one we don't know) the wall time is read in the importer's zone, and as
+  // UTC without one; either way the same text always gives the same time.
+  let offset: number | undefined = ZONE_OFFSETS[m[8] ?? ""];
+  if (offset === undefined && timeZone) {
+    const first = zoneOffsetMinutes(timeZone, wall);
+    // Second pass corrects for a DST switch between wall time and UTC.
+    offset =
+      first === null
+        ? undefined
+        : (zoneOffsetMinutes(timeZone, wall - first * 60_000) ?? first);
+  }
+  return Math.floor(wall / 1000) - (offset ?? 0) * 60;
 }
 
 type TakeoutHtmlRow = {
@@ -228,7 +276,10 @@ type TakeoutHtmlRow = {
   channelName: string | null;
 };
 
-function parseRowsFromTakeoutHtml(payload: string): TakeoutHtmlRow[] {
+function parseRowsFromTakeoutHtml(
+  payload: string,
+  timeZone?: string,
+): TakeoutHtmlRow[] {
   const rows: TakeoutHtmlRow[] = [];
   const blockRe =
     /<div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">([\s\S]*?)<\/div>/g;
@@ -250,7 +301,7 @@ function parseRowsFromTakeoutHtml(payload: string): TakeoutHtmlRow[] {
       (links[1]?.index ?? 0) + (links[1]?.[0]?.length ?? 0),
     );
     const dateText = stripHtml(trailing);
-    const parsedAt = parseTakeoutDate(dateText);
+    const parsedAt = parseTakeoutDate(dateText, timeZone);
     const startedAt = parsedAt ?? nowUnix();
     const channelName = stripHtml(links[1]?.[2] ?? "") || null;
     rows.push({
@@ -406,7 +457,7 @@ export const takeoutRouter = router({
         raw.includes('<div class="content-cell');
 
       if (looksLikeHtml) {
-        const htmlRows = parseRowsFromTakeoutHtml(raw);
+        const htmlRows = parseRowsFromTakeoutHtml(raw, input.timeZone);
         for (const item of htmlRows) {
           if (!item.dated) undated.add(rows.length);
           rows.push({

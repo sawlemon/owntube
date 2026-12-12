@@ -279,7 +279,7 @@ function SlotCard({
             {slot.message}
           </span>
         ) : (
-          <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
+          <span className="block break-words text-xs text-[hsl(var(--muted-foreground))]">
             {slot.state === "waiting"
               ? existing > 0
                 ? `${nf.format(existing)} already in your account`
@@ -549,6 +549,9 @@ export function TakeoutGuide({
             ? await historyMutation.mutateAsync({
                 payloadJson: chunk,
                 replaceExisting: false,
+                // Takeout's HTML dates are in the account's zone; this
+                // browser's is the best guess for ambiguous abbreviations.
+                timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
               })
             : await subscriptionsMutation.mutateAsync({
                 payloadCsv: chunk,
