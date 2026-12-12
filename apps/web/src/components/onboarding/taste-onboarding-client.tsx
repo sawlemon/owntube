@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  TakeoutGuide,
+  type TakeoutImportSummary,
+} from "@/components/onboarding/takeout-guide";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VideoThumbnailImg } from "@/components/videos/video-thumbnail-img";
@@ -14,7 +18,8 @@ import { TRENDING_REGION_OPTIONS } from "@/lib/trending-regions";
 import type { UnifiedVideo } from "@/server/catalog/types";
 import { trpc } from "@/trpc/react";
 
-type Step = "setup" | "keywords" | "videos" | "finish";
+const STEPS = ["setup", "import", "keywords", "videos", "finish"] as const;
+type Step = (typeof STEPS)[number];
 
 const SUGGESTED_KEYWORDS: readonly string[] = [
   "linux",
@@ -190,6 +195,7 @@ export function TasteOnboardingClient() {
   const [draftKeyword, setDraftKeyword] = useState("");
   const [keywordsSaved, setKeywordsSaved] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [imported, setImported] = useState<TakeoutImportSummary | null>(null);
   const deckInitialized = useRef(false);
   const setupInitialized = useRef(false);
   const completionRequested = useRef(false);
@@ -338,7 +344,7 @@ export function TasteOnboardingClient() {
         utils.feed.home.invalidate(),
         utils.live.list.invalidate(),
       ]);
-      setStep("keywords");
+      setStep("import");
     } catch (e) {
       setMessage(
         e instanceof Error ? e.message : "Could not save setup preferences.",
@@ -446,15 +452,7 @@ export function TasteOnboardingClient() {
       <header className="space-y-3">
         <div className="flex items-center justify-between gap-3 text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
           <span>
-            Step{" "}
-            {step === "setup"
-              ? "1"
-              : step === "keywords"
-                ? "2"
-                : step === "videos"
-                  ? "3"
-                  : "4"}{" "}
-            of 4
+            Step {STEPS.indexOf(step) + 1} of {STEPS.length}
           </span>
           <Button
             type="button"
@@ -473,14 +471,7 @@ export function TasteOnboardingClient() {
           <div
             className="h-full rounded-full bg-[hsl(var(--primary))] transition-all duration-300"
             style={{
-              width:
-                step === "setup"
-                  ? "25%"
-                  : step === "keywords"
-                    ? "50%"
-                    : step === "videos"
-                      ? "75%"
-                      : "100%",
+              width: `${((STEPS.indexOf(step) + 1) / STEPS.length) * 100}%`,
             }}
           />
         </div>
@@ -519,11 +510,6 @@ export function TasteOnboardingClient() {
             </select>
           </div>
 
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">
-            Tip: you can import watch history later in Settings and subscribe to
-            channels from search/channel pages.
-          </p>
-
           <Button
             type="button"
             size="lg"
@@ -533,6 +519,41 @@ export function TasteOnboardingClient() {
           >
             {updateSettingsMutation.isPending ? "Saving…" : "Continue"}
           </Button>
+        </section>
+      ) : null}
+
+      {step === "import" ? (
+        <section className="space-y-6 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
+          <div className="space-y-1.5">
+            <h1 className="text-2xl font-extrabold tracking-tight">
+              Bring your YouTube with you
+            </h1>
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+              Import your subscriptions and watch history from Google Takeout,
+              and OwnTube starts out knowing what you like. A few clicks at
+              Google, then one file back here.
+            </p>
+          </div>
+
+          <TakeoutGuide onImported={setImported} />
+
+          <div className="space-y-2 border-t border-[hsl(var(--border))] pt-4">
+            <Button
+              type="button"
+              size="lg"
+              variant={imported ? "default" : "outline"}
+              className="w-full"
+              onClick={() => setStep("keywords")}
+            >
+              {imported ? "Continue" : "Continue without importing"}
+            </Button>
+            {imported ? null : (
+              <p className="text-center text-xs text-[hsl(var(--muted-foreground))]">
+                Waiting for Google's email? Carry on. This guide stays in
+                Settings under <strong>Import from YouTube</strong>.
+              </p>
+            )}
+          </div>
         </section>
       ) : null}
 
@@ -882,15 +903,19 @@ export function TasteOnboardingClient() {
               You&apos;re all set
             </h1>
             <p className="text-sm text-[hsl(var(--muted-foreground))]">
-              Your taste profile has been saved. You can now import history to
-              improve recommendations faster and subscribe to channels you care
-              about.
+              {imported
+                ? "Your taste profile and your YouTube history are in. Your home feed is ready."
+                : "Your taste profile has been saved. Import your YouTube subscriptions and history whenever Google's email arrives."}
             </p>
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2">
             <Button asChild type="button">
-              <Link href="/settings">Import history in Settings</Link>
+              {imported ? (
+                <Link href="/subscriptions">See your subscriptions</Link>
+              ) : (
+                <Link href="/import">Import from YouTube</Link>
+              )}
             </Button>
             <Button asChild type="button" variant="outline">
               <Link href={suggestedSearchHref}>Find channels to subscribe</Link>

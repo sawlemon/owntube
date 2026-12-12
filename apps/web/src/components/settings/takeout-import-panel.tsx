@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { SettingRow } from "@/components/settings/settings-ui";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,14 @@ export function TakeoutImportPanel() {
 
   return (
     <>
+      <SettingRow
+        title="Import from YouTube"
+        description="Step by step through Google Takeout: drop the export's .zip and your subscriptions and watch history come over."
+      >
+        <Button asChild size="sm">
+          <Link href="/import">Open guide</Link>
+        </Button>
+      </SettingRow>
       <SettingRow
         stack
         title="Import YouTube watch history"

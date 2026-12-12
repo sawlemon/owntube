@@ -72,6 +72,7 @@ const APP_ROUTES = new Set([
   "channel",
   "dashboard",
   "history",
+  "import",
   "kids",
   "live",
   "login",
