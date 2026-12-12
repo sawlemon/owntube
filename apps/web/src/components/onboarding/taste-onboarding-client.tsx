@@ -180,8 +180,12 @@ function CloseIcon() {
 function finishSummary(videos: number | null, channels: number | null) {
   const nf = new Intl.NumberFormat();
   const parts = [
-    channels !== null ? `${nf.format(channels)} subscriptions` : null,
-    videos !== null ? `${nf.format(videos)} watched videos` : null,
+    channels !== null
+      ? `${nf.format(channels)} ${channels === 1 ? "subscription" : "subscriptions"}`
+      : null,
+    videos !== null
+      ? `${nf.format(videos)} watched ${videos === 1 ? "video" : "videos"}`
+      : null,
   ].filter(Boolean);
   if (parts.length === 0) {
     return "Your taste profile has been saved. Import your YouTube subscriptions and watch history whenever Google's email arrives.";
@@ -321,6 +325,7 @@ export function TasteOnboardingClient() {
     undefined,
     { enabled: step === "keywords" },
   );
+  const topicStall = useRef({ lookedUp: -1, since: 0 });
   const topicSuggestionsQuery = trpc.taste.topicSuggestions.useQuery(
     undefined,
     {
@@ -329,7 +334,14 @@ export function TasteOnboardingClient() {
       // the background: check back until they cover the history.
       refetchInterval: (query) => {
         const cov = query.state.data?.coverage;
-        return cov && cov.lookedUp < cov.watched ? 5000 : false;
+        if (!cov || cov.lookedUp >= cov.watched) return false;
+        // Stop after a minute without progress; Refresh still works.
+        const stall = topicStall.current;
+        if (cov.lookedUp !== stall.lookedUp) {
+          stall.lookedUp = cov.lookedUp;
+          stall.since = Date.now();
+        }
+        return Date.now() - stall.since < 60_000 ? 5000 : false;
       },
     },
   );
@@ -492,7 +504,7 @@ export function TasteOnboardingClient() {
             variant="ghost"
             size="sm"
             onClick={() => void onSkipEntirely()}
-            disabled={skipMutation.isPending}
+            disabled={skipMutation.isPending || takeout.busy}
           >
             Skip all
           </Button>
@@ -688,8 +700,8 @@ export function TasteOnboardingClient() {
                   aria-hidden
                 />
                 {importedVideos !== null
-                  ? `${new Intl.NumberFormat().format(importedVideos)} videos imported. Finding your topics; pick some below or continue meanwhile.`
-                  : "Finding topics in your watch history; pick some below or continue meanwhile."}
+                  ? `${new Intl.NumberFormat().format(importedVideos)} videos imported. Finding your topics; pick some below or continue meanwhile, more may appear later.`
+                  : "Finding topics in your watch history; pick some below or continue meanwhile, more may appear later."}
               </p>
             ) : (
               <SuggestionChips
@@ -965,7 +977,15 @@ export function TasteOnboardingClient() {
               {importedVideos !== null && importedChannels !== null ? (
                 <Link href="/subscriptions">See your subscriptions</Link>
               ) : (
-                <Link href="/import">
+                <Link
+                  href={
+                    importedChannels !== null
+                      ? "/import?want=history"
+                      : importedVideos !== null
+                        ? "/import?want=subscriptions"
+                        : "/import"
+                  }
+                >
                   {importedChannels !== null
                     ? "Import your watch history"
                     : importedVideos !== null

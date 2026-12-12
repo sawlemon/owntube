@@ -24,11 +24,17 @@ const TAKEOUT_URL =
 /** When this browser last said the export was created (unix ms). */
 const REQUESTED_KEY = "owntube:takeout-requested-at";
 
+/** The latest attempt for one kind; what was saved is counted separately. */
 type Slot =
   | { state: "waiting" }
   | { state: "importing"; name: string; part: number; parts: number }
-  | { state: "done"; name: string; count: number }
+  | { state: "done"; name: string }
   | { state: "error"; message: string };
+
+const KIND_LABEL: Record<TakeoutKind, string> = {
+  history: "watch history",
+  subscriptions: "subscriptions",
+};
 
 /** What has actually arrived so far; null for a kind not imported yet. */
 export type TakeoutImportSummary = {
@@ -167,9 +173,11 @@ const nf = new Intl.NumberFormat();
 
 function Stepper({
   current,
+  disabled,
   onPick,
 }: {
   current: number;
+  disabled: boolean;
   onPick: (i: number) => void;
 }) {
   return (
@@ -182,9 +190,10 @@ function Stepper({
             <button
               type="button"
               onClick={() => onPick(i)}
+              disabled={disabled}
               aria-current={active ? "step" : undefined}
               aria-label={`Step ${i + 1}: ${s.short}${done ? " (done)" : ""}`}
-              className="group flex w-full flex-col items-center gap-1.5 rounded-lg py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+              className="group flex w-full flex-col items-center gap-1.5 rounded-lg py-1 text-[11px] font-medium disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
             >
               <span
                 className={cn(
@@ -221,37 +230,46 @@ function SlotCard({
   label,
   unit,
   slot,
+  saved,
+  existing,
   icon,
 }: {
   label: string;
   unit: string;
   slot: Slot;
+  /** Records the server confirmed, across every file so far. */
+  saved: number;
+  /** What the account held before this visit (another import, or here). */
+  existing: number;
   icon: ReactNode;
 }) {
+  const ok = saved > 0;
   return (
     <div
       className={cn(
         "flex items-center gap-3 rounded-xl border p-3 transition-colors",
-        slot.state === "done" &&
-          "border-[hsl(var(--primary)_/_0.5)] bg-[hsl(var(--primary)_/_0.08)]",
-        slot.state === "error" && "border-[hsl(var(--destructive)_/_0.5)]",
-        (slot.state === "waiting" || slot.state === "importing") &&
-          "border-[hsl(var(--border))]",
+        slot.state === "error"
+          ? "border-[hsl(var(--destructive)_/_0.5)]"
+          : ok
+            ? "border-[hsl(var(--primary)_/_0.5)] bg-[hsl(var(--primary)_/_0.08)]"
+            : "border-[hsl(var(--border))]",
       )}
     >
       <span
         className={cn(
           "flex size-9 shrink-0 items-center justify-center rounded-full",
-          slot.state === "done"
+          ok
             ? "ot-brand-gradient text-[hsl(var(--primary-foreground))] motion-safe:animate-[ot-pop_0.4s_ease]"
             : "bg-[hsl(var(--muted))] text-[hsl(var(--muted-foreground))]",
         )}
       >
-        {slot.state === "done" ? "✓" : icon}
+        {ok ? "✓" : icon}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold">
-          {slot.state === "done" ? `${nf.format(slot.count)} ${unit}` : label}
+          {ok
+            ? `${nf.format(saved)} ${saved === 1 ? unit.replace(/s$/, "") : unit} saved`
+            : label}
         </span>
         {slot.state === "error" ? (
           <span className="block text-xs text-[hsl(var(--destructive))]">
@@ -259,13 +277,21 @@ function SlotCard({
           </span>
         ) : (
           <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
-            {slot.state === "waiting" ? "Not imported yet" : null}
+            {slot.state === "waiting"
+              ? existing > 0
+                ? `${nf.format(existing)} already in your account`
+                : "Not imported yet"
+              : null}
             {slot.state === "importing"
               ? slot.parts > 1
                 ? `Importing part ${slot.part} of ${slot.parts}…`
                 : `Importing ${slot.name}…`
               : null}
-            {slot.state === "done" ? `${label} · ${slot.name}` : null}
+            {slot.state === "done"
+              ? ok
+                ? `${label} · ${slot.name}`
+                : "Not imported yet"
+              : null}
           </span>
         )}
       </span>
@@ -415,23 +441,40 @@ function DropZone({
 export function TakeoutGuide({
   onChange,
   onLater,
+  want,
 }: {
   onChange?: (state: TakeoutGuideState) => void;
   /** Shown next to each step's main action: leave the guide for now. */
   onLater?: () => void;
+  /** Came for one missing kind: open on the file picker, named for it. */
+  want?: TakeoutKind;
 }) {
   const utils = trpc.useUtils();
   const historyMutation = trpc.takeout.importHistory.useMutation();
   const subscriptionsMutation = trpc.takeout.importSubscriptions.useMutation();
   const touch = useTouchScreen();
+  // Read once: what the account held when the guide opened.
+  const countsQuery = trpc.takeout.counts.useQuery(undefined, {
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(want ? IMPORT_STEP : 0);
   const [requestedAt, setRequestedAt] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [notices, setNotices] = useState<string[]>([]);
   const [slots, setSlots] = useState<Record<TakeoutKind, Slot>>({
     subscriptions: { state: "waiting" },
     history: { state: "waiting" },
+  });
+  // Ids the server confirmed, per kind, across every file and attempt: a
+  // later failure or a second file never erases what is already saved.
+  const savedIds = useRef<Record<TakeoutKind, Set<string>>>({
+    subscriptions: new Set(),
+    history: new Set(),
+  });
+  const [saved, setSaved] = useState<Record<TakeoutKind, number>>({
+    subscriptions: 0,
+    history: 0,
   });
   const headingRef = useRef<HTMLHeadingElement>(null);
   const moved = useRef(false);
@@ -451,17 +494,17 @@ export function TakeoutGuide({
   }, [step]);
 
   useEffect(() => {
-    const count = (s: Slot) => (s.state === "done" ? s.count : null);
     onChangeRef.current?.({
       busy,
       summary: {
-        videos: count(slots.history),
-        channels: count(slots.subscriptions),
+        videos: saved.history > 0 ? saved.history : null,
+        channels: saved.subscriptions > 0 ? saved.subscriptions : null,
       },
     });
-  }, [busy, slots]);
+  }, [busy, saved]);
 
   const go = (i: number) => {
+    if (busy) return;
     moved.current = true;
     setStep(Math.max(0, Math.min(IMPORT_STEP, i)));
   };
@@ -478,46 +521,61 @@ export function TakeoutGuide({
   const setSlot = (kind: TakeoutKind, slot: Slot) =>
     setSlots((prev) => ({ ...prev, [kind]: slot }));
 
-  /** Sends one file's records, part by part; true when they all went in. */
+  /**
+   * Sends one file's records, part by part. Counts only what the server
+   * confirmed; true when something new was saved.
+   */
   async function importPayload(p: TakeoutPayload): Promise<boolean> {
     const parts = p.chunks.length;
-    try {
-      for (let i = 0; i < parts; i++) {
-        setSlot(p.kind, {
-          state: "importing",
-          name: p.name,
-          part: i + 1,
-          parts,
-        });
+    const ids = savedIds.current[p.kind];
+    const before = ids.size;
+    for (let i = 0; i < parts; i++) {
+      setSlot(p.kind, { state: "importing", name: p.name, part: i + 1, parts });
+      try {
         const chunk = p.chunks[i] ?? "";
-        if (p.kind === "history") {
-          await historyMutation.mutateAsync({
-            payloadJson: chunk,
-            replaceExisting: false,
-          });
-        } else {
-          await subscriptionsMutation.mutateAsync({
-            payloadCsv: chunk,
-            replaceExisting: false,
-          });
+        const res =
+          p.kind === "history"
+            ? await historyMutation.mutateAsync({
+                payloadJson: chunk,
+                replaceExisting: false,
+              })
+            : await subscriptionsMutation.mutateAsync({
+                payloadCsv: chunk,
+                replaceExisting: false,
+              });
+        if (res.imported > 0) {
+          for (const id of p.chunkIds[i] ?? []) ids.add(id);
+          setSaved((prev) => ({ ...prev, [p.kind]: ids.size }));
         }
+      } catch (e) {
+        const why = e instanceof Error ? e.message : "the server refused it";
+        setSlot(p.kind, {
+          state: "error",
+          message:
+            parts > 1
+              ? `Part ${i + 1} of ${parts} of ${p.name} failed (${why}). Everything saved before it is kept; add the file again to finish, nothing is added twice.`
+              : `Couldn't import ${p.name} (${why}). Add it again to retry.`,
+        });
+        return ids.size > before;
       }
-      setSlot(p.kind, { state: "done", name: p.name, count: p.count });
-      return true;
-    } catch (e) {
-      const why = e instanceof Error ? e.message : "the server refused it";
+    }
+    if (ids.size === before && before === 0) {
       setSlot(p.kind, {
         state: "error",
-        message: `Couldn't import ${p.name}: ${why}. Try dropping it again.`,
+        message: `Nothing in ${p.name} could be imported.`,
       });
       return false;
     }
+    setSlot(p.kind, { state: "done", name: p.name });
+    return ids.size > before;
   }
 
-  async function readFile(file: File): Promise<TakeoutPayload[]> {
+  async function readFile(
+    file: File,
+  ): Promise<{ payloads: TakeoutPayload[]; problems: string[] }> {
     if (isZipName(file.name)) return readTakeoutZip(file);
     const one = await readTakeoutFile(file, file.name);
-    return one ? [one] : [];
+    return { payloads: one ? [one] : [], problems: [] };
   }
 
   async function onFiles(files: File[]) {
@@ -530,7 +588,9 @@ export function TakeoutGuide({
     for (const file of files) {
       let found: TakeoutPayload[];
       try {
-        found = await readFile(file);
+        const read = await readFile(file);
+        found = read.payloads;
+        notes.push(...read.problems);
       } catch (e) {
         notes.push(
           e instanceof Error ? e.message : `Couldn't read ${file.name}.`,
@@ -546,6 +606,12 @@ export function TakeoutGuide({
         continue;
       }
       for (const p of found) {
+        if (p.chunks.length === 0) {
+          notes.push(
+            `${p.name} has no dated entries, so there was nothing to import from it.`,
+          );
+          continue;
+        }
         if (await importPayload(p)) imported = true;
         if (p.undated > 0) {
           notes.push(
@@ -570,23 +636,32 @@ export function TakeoutGuide({
   }
 
   const current = STEPS[step] ?? STEPS[0];
-  const anyDone = Object.values(slots).some((s) => s.state === "done");
-  const allDone =
-    slots.history.state === "done" && slots.subscriptions.state === "done";
-  const missing = (Object.keys(slots) as TakeoutKind[]).find(
-    (k) => slots[k].state !== "done",
-  );
+  const anyDone = saved.history > 0 || saved.subscriptions > 0;
+  const allDone = saved.history > 0 && saved.subscriptions > 0;
+  const missing: TakeoutKind = saved.history > 0 ? "subscriptions" : "history";
+  const wanted = want && saved[want] === 0 ? want : undefined;
   const title =
-    step === IMPORT_STEP && touch ? "Add your Takeout here" : current?.title;
+    step !== IMPORT_STEP
+      ? current?.title
+      : wanted
+        ? `Add your ${KIND_LABEL[wanted]}`
+        : touch
+          ? "Add your Takeout here"
+          : current?.title;
+  const importBody = wanted
+    ? `Choose your ${wanted === "history" ? "watch-history.json or .html" : "subscriptions.csv"} file, or the Takeout .zip it is in${touch ? "" : " (drop it below)"}.`
+    : touch
+      ? "Download the .zip from Google's email, then tap below and pick it: no need to unzip."
+      : null;
   const later = onLater ? (
-    <Button type="button" variant="ghost" onClick={onLater}>
+    <Button type="button" variant="ghost" onClick={onLater} disabled={busy}>
       Do this later
     </Button>
   ) : null;
 
   return (
     <div className="space-y-5">
-      <Stepper current={step} onPick={go} />
+      <Stepper current={step} disabled={busy} onPick={go} />
 
       <div
         key={step}
@@ -601,9 +676,7 @@ export function TakeoutGuide({
             {title}
           </h2>
           <p className="text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
-            {step === IMPORT_STEP && touch
-              ? "Download the .zip from Google's email, then tap below and pick it: no need to unzip."
-              : current?.body}
+            {step === IMPORT_STEP && importBody ? importBody : current?.body}
           </p>
         </div>
 
@@ -657,12 +730,16 @@ export function TakeoutGuide({
                 label="Subscriptions"
                 unit="channels"
                 slot={slots.subscriptions}
+                saved={saved.subscriptions}
+                existing={countsQuery.data?.channels ?? 0}
                 icon={PeopleIcon}
               />
               <SlotCard
                 label="Watch history"
                 unit="videos"
                 slot={slots.history}
+                saved={saved.history}
+                existing={countsQuery.data?.videos ?? 0}
                 icon={ClockIcon}
               />
             </div>
@@ -680,13 +757,25 @@ export function TakeoutGuide({
               <output className="block rounded-xl border border-[hsl(var(--primary)_/_0.4)] bg-[hsl(var(--primary)_/_0.08)] px-3 py-2.5 text-sm font-medium motion-safe:animate-[ot-toast-in_0.3s_ease]">
                 {allDone
                   ? "Your YouTube just moved in. Subscriptions fill your feed, and recommendations now learn from what you watched."
-                  : `Nice start. Your ${missing === "history" ? "watch history" : "subscription list"} is still missing: add it from the same .zip, or later from Settings.`}
+                  : `Nice start. Your ${KIND_LABEL[missing]} ${missing === "history" ? "is" : "are"} still missing: add the ${missing === "history" ? "watch-history" : "subscriptions"} file or another Takeout .zip, now or later from Settings.`}
               </output>
             ) : null}
             <p className="text-xs text-[hsl(var(--muted-foreground))]">
               Your file is opened in this browser. Only the watch-history and
               subscription records are sent, and only to this OwnTube server.
             </p>
+            {wanted ? (
+              <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                Need to create an export first?{" "}
+                <button
+                  type="button"
+                  className="font-medium text-[hsl(var(--primary))] underline-offset-4 hover:underline"
+                  onClick={() => go(0)}
+                >
+                  Start at step 1
+                </button>
+              </p>
+            ) : null}
           </div>
         ) : null}
       </div>

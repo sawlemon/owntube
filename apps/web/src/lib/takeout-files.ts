@@ -18,6 +18,8 @@ export type TakeoutPayload = {
   /** Where it came from, for display ("watch-history.json"). */
   name: string;
   chunks: string[];
+  /** The video or channel ids each chunk carries, to count what was saved. */
+  chunkIds: string[][];
   /** Distinct videos or channels in it. */
   count: number;
   /** History entries left out because Takeout gave them no date. */
@@ -56,12 +58,19 @@ function isSubscriptionsName(path: string): boolean {
   );
 }
 
-function chunked<T>(items: readonly T[], wrap: (part: T[]) => string) {
-  const out: string[] = [];
+function chunked<T>(
+  items: readonly T[],
+  wrap: (part: T[]) => string,
+  idOf: (item: T) => string,
+): { chunks: string[]; chunkIds: string[][]; count: number } {
+  const chunks: string[] = [];
+  const chunkIds: string[][] = [];
   for (let i = 0; i < items.length; i += CHUNK) {
-    out.push(wrap(items.slice(i, i + CHUNK)));
+    const part = items.slice(i, i + CHUNK);
+    chunks.push(wrap(part));
+    chunkIds.push(part.map(idOf));
   }
-  return out;
+  return { chunks, chunkIds, count: new Set(items.map(idOf)).size };
 }
 
 const WATCH_ID = /youtube\.com\/watch\?v=([\w-]{11})|youtu\.be\/([\w-]{11})/;
@@ -111,15 +120,22 @@ function historyFromJson(text: string): HistoryEntry[] | null {
 const HTML_CELL =
   /<div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">[\s\S]*?<\/div>/g;
 
+/**
+ * Cells the server will import: a watch link first, then the channel link
+ * (server/trpc/routers/takeout.ts skips cells with fewer than two links).
+ */
 function historyFromHtml(text: string): string[] {
   return [...text.matchAll(HTML_CELL)]
     .map((m) => m[0])
-    .filter((cell) => WATCH_ID.test(cell));
+    .filter((cell) => {
+      const links = [...cell.matchAll(/<a href="([^"]+)">/g)];
+      return links.length >= 2 && WATCH_ID.test(links[0]?.[1] ?? "");
+    });
 }
 
-function videoIdOf(url: string): string | undefined {
-  const m = url.match(WATCH_ID);
-  return m?.[1] ?? m?.[2];
+function videoIdOf(text: string): string {
+  const m = text.match(WATCH_ID);
+  return m?.[1] ?? m?.[2] ?? "";
 }
 
 /**
@@ -139,24 +155,24 @@ export function extractTakeout(
     if (!entries || entries.length === 0) return null;
     // Without a date a record can't be told apart from a later import of it.
     const dated = entries.filter((e) => Number.isFinite(Date.parse(e.time)));
-    const ids = new Set(dated.map((e) => videoIdOf(e.titleUrl)));
     return {
       kind: "history",
       name: display,
-      chunks: chunked(dated, (part) => JSON.stringify(part)),
-      count: ids.size,
+      ...chunked(
+        dated,
+        (part) => JSON.stringify(part),
+        (e) => videoIdOf(e.titleUrl),
+      ),
       undated: entries.length - dated.length,
     };
   }
   if (head.startsWith("<")) {
     const cells = historyFromHtml(head);
     if (cells.length === 0) return null;
-    const ids = new Set(cells.map((c) => videoIdOf(c)));
     return {
       kind: "history",
       name: display,
-      chunks: chunked(cells, (part) => part.join("\n")),
-      count: ids.size,
+      ...chunked(cells, (part) => part.join("\n"), videoIdOf),
       undated: 0,
     };
   }
@@ -169,16 +185,18 @@ export function extractTakeout(
     if (id) ids.add(id);
   }
   if (ids.size === 0) return null;
-  const rows = [...ids].map(
-    (id) => `${id},https://www.youtube.com/channel/${id},`,
-  );
   return {
     kind: "subscriptions",
     name: display,
-    chunks: chunked(rows, (part) =>
-      ["Channel Id,Channel Url,Channel Title", ...part].join("\n"),
+    ...chunked(
+      [...ids],
+      (part) =>
+        [
+          "Channel Id,Channel Url,Channel Title",
+          ...part.map((id) => `${id},https://www.youtube.com/channel/${id},`),
+        ].join("\n"),
+      (id) => id,
     ),
-    count: ids.size,
     undated: 0,
   };
 }
@@ -297,36 +315,49 @@ async function entryText(file: Blob, entry: ZipEntry): Promise<string> {
     header.getUint16(26, true) +
     header.getUint16(28, true);
   const data = file.slice(dataAt, dataAt + entry.compressedSize);
-  if (entry.method === 0) return data.text();
+  if (entry.method === 0) {
+    if (data.size > MAX_ENTRY_BYTES) {
+      throw new TakeoutTooLargeError(entry.name, data.size);
+    }
+    return data.text();
+  }
   if (entry.method !== 8) {
     throw new Error(`${baseName(entry.name)} uses an unsupported compression.`);
   }
-  const stream = data
+  const reader = data
     .stream()
     .pipeThrough(new DecompressionStream("deflate-raw"))
-    .pipeThrough(new TextDecoderStream());
+    .getReader();
+  const decoder = new TextDecoder();
   let text = "";
-  const reader = stream.getReader();
+  let bytes = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    text += value;
-    // The size in the directory could lie; stop at what was actually inflated.
-    if (text.length > MAX_ENTRY_BYTES) {
+    // The size in the directory could lie: count what is actually inflated.
+    bytes += value.byteLength;
+    if (bytes > MAX_ENTRY_BYTES) {
       await reader.cancel();
-      throw new TakeoutTooLargeError(entry.name, text.length);
+      throw new TakeoutTooLargeError(entry.name, bytes);
     }
+    text += decoder.decode(value, { stream: true });
   }
-  return text;
+  return text + decoder.decode();
 }
+
+export type TakeoutZipResult = {
+  payloads: TakeoutPayload[];
+  /** Entries that couldn't be used, each with why; the others still are. */
+  problems: string[];
+};
 
 /**
  * The watch history and subscription list inside a Takeout .zip. Entries are
  * picked by name first (cheap), then confirmed by content; a split export may
  * hold only one of them, or neither. Each entry is read and reduced to its
- * records before the next is opened.
+ * records before the next is opened, and one bad entry doesn't sink the rest.
  */
-export async function readTakeoutZip(file: Blob): Promise<TakeoutPayload[]> {
+export async function readTakeoutZip(file: Blob): Promise<TakeoutZipResult> {
   const { offset, size } = await centralDirectory(file);
   const entries = readEntries(await bytesAt(file, offset, offset + size));
   const candidates = entries.filter(
@@ -340,14 +371,23 @@ export async function readTakeoutZip(file: Blob): Promise<TakeoutPayload[]> {
     (a, b) => Number(/\.html$/i.test(a.name)) - Number(/\.html$/i.test(b.name)),
   );
   const found = new Map<TakeoutKind, TakeoutPayload>();
+  const problems: string[] = [];
   for (const entry of candidates) {
     const kind = /\.csv$/i.test(entry.name) ? "subscriptions" : "history";
     if (found.has(kind)) continue;
-    if (entry.size > MAX_ENTRY_BYTES) {
-      throw new TakeoutTooLargeError(entry.name, entry.size);
+    try {
+      if (entry.size > MAX_ENTRY_BYTES) {
+        throw new TakeoutTooLargeError(entry.name, entry.size);
+      }
+      const payload = extractTakeout(entry.name, await entryText(file, entry));
+      if (payload) found.set(payload.kind, payload);
+    } catch (e) {
+      problems.push(
+        e instanceof Error
+          ? e.message
+          : `Couldn't read ${baseName(entry.name)}.`,
+      );
     }
-    const payload = extractTakeout(entry.name, await entryText(file, entry));
-    if (payload) found.set(payload.kind, payload);
   }
-  return [...found.values()];
+  return { payloads: [...found.values()], problems };
 }

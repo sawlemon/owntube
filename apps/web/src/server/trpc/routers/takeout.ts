@@ -302,6 +302,27 @@ export function latestWatchPerVideo<
 }
 
 export const takeoutRouter = router({
+  /** What the account already holds, so the import guide can say so. */
+  counts: protectedProcedure.query(({ ctx }) => {
+    const videos =
+      ctx.db
+        .select({ n: sql<number>`count(*)` })
+        .from(watchHistory)
+        .where(
+          and(
+            eq(watchHistory.userId, ctx.userId),
+            eq(watchHistory.isDeleted, 0),
+          ),
+        )
+        .get()?.n ?? 0;
+    const channels =
+      ctx.db
+        .select({ n: sql<number>`count(*)` })
+        .from(subscriptions)
+        .where(eq(subscriptions.userId, ctx.userId))
+        .get()?.n ?? 0;
+    return { videos, channels };
+  }),
   importHistory: protectedProcedure
     .input(takeoutInputSchema)
     .mutation(({ ctx, input }) => {

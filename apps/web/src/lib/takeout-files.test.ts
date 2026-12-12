@@ -122,6 +122,28 @@ describe("extractTakeout", () => {
     expect(got?.chunks[0]).not.toContain("private footer");
   });
 
+  it("skips HTML cells the server can't import (no channel link)", () => {
+    const cell = `<div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">Watched <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">x</a><br>1 Jan 2026<br></div>`;
+    expect(
+      extractTakeout("watch-history.html", `<html>${cell}</html>`),
+    ).toBeNull();
+  });
+
+  it("has nothing to send when no record has a date", () => {
+    const got = extractTakeout(
+      "watch-history.json",
+      JSON.stringify([
+        {
+          header: "YouTube",
+          titleUrl: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        },
+      ]),
+    );
+    expect(got?.chunks).toEqual([]);
+    expect(got?.count).toBe(0);
+    expect(got?.undated).toBe(1);
+  });
+
   it("splits a long history into several requests", () => {
     const many = Array.from({ length: 5001 }, (_, i) => ({
       header: "YouTube",
@@ -130,6 +152,7 @@ describe("extractTakeout", () => {
     }));
     const got = extractTakeout("watch-history.json", JSON.stringify(many));
     expect(got?.chunks).toHaveLength(2);
+    expect(got?.chunkIds.map((ids) => ids.length)).toEqual([5000, 1]);
     expect(got?.count).toBe(5001);
   });
 
@@ -186,7 +209,7 @@ describe("readTakeoutZip", () => {
       [`${ROOT}/subscriptions/subscriptions.csv`]: SUBS_CSV,
       [`${ROOT}/playlists/Watch later-videos.csv`]: "Video Id\nabc\n",
     });
-    const got = await readTakeoutZip(file);
+    const { payloads: got } = await readTakeoutZip(file);
     expect(got.map((p) => [p.kind, p.name])).toEqual([
       ["history", "watch-history.json"],
       ["subscriptions", "subscriptions.csv"],
@@ -200,13 +223,31 @@ describe("readTakeoutZip", () => {
         '<html><a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">x</a></html>',
       [`${ROOT}/history/watch-history.json`]: HISTORY_JSON,
     });
-    const got = await readTakeoutZip(file);
+    const { payloads: got } = await readTakeoutZip(file);
     expect(got.map((p) => p.name)).toEqual(["watch-history.json"]);
   });
 
   it("returns nothing for a zip without YouTube data", async () => {
     const file = await zip({ "Takeout/Drive/notes.txt": "hi" });
-    expect(await readTakeoutZip(file)).toEqual([]);
+    expect(await readTakeoutZip(file)).toEqual({ payloads: [], problems: [] });
+  });
+
+  it("keeps the subscriptions when the history is unreadable", async () => {
+    const file = await zip({
+      [`${ROOT}/history/watch-history.json`]: HISTORY_JSON,
+      [`${ROOT}/subscriptions/subscriptions.csv`]: SUBS_CSV,
+    });
+    // Corrupt the history entry's compression method in its local header.
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    bytes[8] = 99;
+    const dir = new DataView(bytes.buffer);
+    const dirAt = dir.getUint32(bytes.length - 6, true);
+    dir.setUint16(dirAt + 10, 99, true);
+    const { payloads, problems } = await readTakeoutZip(new Blob([bytes]));
+    expect(payloads.map((p) => p.kind)).toEqual(["subscriptions"]);
+    expect(problems).toEqual([
+      "watch-history.json uses an unsupported compression.",
+    ]);
   });
 
   it("explains a file that is not a zip", async () => {
