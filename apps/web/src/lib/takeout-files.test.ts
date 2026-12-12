@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  classifyTakeoutText,
+  extractTakeout,
   readTakeoutFile,
   readTakeoutZip,
+  TakeoutTooLargeError,
 } from "@/lib/takeout-files";
 
 const HISTORY_JSON = JSON.stringify([
@@ -15,6 +16,7 @@ const HISTORY_JSON = JSON.stringify([
 ]);
 const SEARCH_JSON = JSON.stringify([
   {
+    header: "YouTube",
     title: "Searched for cats",
     titleUrl: "https://www.youtube.com/results?search_query=cats",
   },
@@ -69,32 +71,93 @@ async function zip(files: Record<string, string>): Promise<Blob> {
 
 const ROOT = "Takeout/YouTube and YouTube Music";
 
-describe("classifyTakeoutText", () => {
-  it("recognises watch history JSON and HTML", () => {
-    expect(classifyTakeoutText("watch-history.json", HISTORY_JSON)).toBe(
-      "history",
+const HISTORY_HTML = `<html><body><div class="outer-cell"><div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">Watched <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">Never Gonna Give You Up</a><br><a href="https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw">Rick Astley</a><br>1 Jan 2026, 10:00:00 CET<br></div><div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1 mdl-typography--text-right"></div></div><p>private footer</p></body></html>`;
+
+describe("extractTakeout", () => {
+  it("rebuilds a watch history from its YouTube records only", () => {
+    const withExtras = JSON.stringify([
+      {
+        ...JSON.parse(HISTORY_JSON)[0],
+        products: ["YouTube"],
+        details: [{ name: "From Google Ads" }],
+      },
+      {
+        header: "Maps",
+        titleUrl: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        time: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const got = extractTakeout("watch-history.json", withExtras);
+    expect(got?.kind).toBe("history");
+    expect(got?.count).toBe(1);
+    expect(JSON.parse(got?.chunks[0] ?? "")).toEqual([
+      {
+        titleUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        time: "2026-01-01T10:00:00.000Z",
+        title: "Watched Never Gonna Give You Up",
+      },
+    ]);
+  });
+
+  it("leaves out records without a date", () => {
+    const got = extractTakeout(
+      "watch-history.json",
+      JSON.stringify([
+        ...JSON.parse(HISTORY_JSON),
+        {
+          header: "YouTube",
+          titleUrl: "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        },
+      ]),
     );
+    expect(got?.count).toBe(1);
+    expect(got?.undated).toBe(1);
+  });
+
+  it("keeps only the record cells of an HTML history", () => {
+    const got = extractTakeout("watch-history.html", HISTORY_HTML);
+    expect(got?.kind).toBe("history");
+    expect(got?.count).toBe(1);
+    expect(got?.chunks[0]).toMatch(/^<div class="content-cell/);
+    expect(got?.chunks[0]).not.toContain("private footer");
+  });
+
+  it("splits a long history into several requests", () => {
+    const many = Array.from({ length: 5001 }, (_, i) => ({
+      header: "YouTube",
+      titleUrl: `https://www.youtube.com/watch?v=${String(i).padStart(11, "x")}`,
+      time: "2026-01-01T00:00:00Z",
+    }));
+    const got = extractTakeout("watch-history.json", JSON.stringify(many));
+    expect(got?.chunks).toHaveLength(2);
+    expect(got?.count).toBe(5001);
+  });
+
+  it("reduces a subscription list to channel ids, with or without its BOM", () => {
+    const got = extractTakeout("abonnements.csv", `\uFEFF${SUBS_CSV}`);
+    expect(got?.kind).toBe("subscriptions");
+    expect(got?.count).toBe(1);
+    expect(got?.chunks[0]).not.toContain("Rick Astley");
+  });
+
+  it("sends nothing for a document that merely links to YouTube", () => {
     expect(
-      classifyTakeoutText(
-        "watch-history.html",
-        '<html><a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">x</a></html>',
+      extractTakeout(
+        "notes.html",
+        '<html><p>My diary. Watch this: <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">x</a></p></html>',
       ),
-    ).toBe("history");
-  });
-
-  it("recognises a subscription list, with or without its BOM", () => {
-    expect(classifyTakeoutText("subscriptions.csv", SUBS_CSV)).toBe(
-      "subscriptions",
-    );
-    expect(classifyTakeoutText("abonnements.csv", `\uFEFF${SUBS_CSV}`)).toBe(
-      "subscriptions",
-    );
-  });
-
-  it("rejects search history and unrelated files", () => {
-    expect(classifyTakeoutText("search-history.json", SEARCH_JSON)).toBeNull();
-    expect(classifyTakeoutText("notes.txt", "hello")).toBeNull();
-    expect(classifyTakeoutText("playlist.csv", "Video Id\nabc")).toBeNull();
+    ).toBeNull();
+    expect(
+      extractTakeout(
+        "notes.json",
+        JSON.stringify([
+          { note: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
+        ]),
+      ),
+    ).toBeNull();
+    expect(extractTakeout("search-history.json", SEARCH_JSON)).toBeNull();
+    expect(extractTakeout("notes.txt", "hello")).toBeNull();
+    expect(extractTakeout("playlist.csv", "Video Id\nabc")).toBeNull();
   });
 });
 
@@ -104,11 +167,14 @@ describe("readTakeoutFile", () => {
       new Blob([SUBS_CSV]),
       "x/subscriptions.csv",
     );
-    expect(got).toEqual({
-      kind: "subscriptions",
-      name: "subscriptions.csv",
-      text: SUBS_CSV,
-    });
+    expect(got?.name).toBe("subscriptions.csv");
+  });
+
+  it("says when a file is over the size limit", async () => {
+    const big = { size: 300 * 1024 * 1024 } as Blob;
+    await expect(readTakeoutFile(big, "watch-history.json")).rejects.toThrow(
+      TakeoutTooLargeError,
+    );
   });
 });
 
@@ -125,7 +191,7 @@ describe("readTakeoutZip", () => {
       ["history", "watch-history.json"],
       ["subscriptions", "subscriptions.csv"],
     ]);
-    expect(got[0]?.text).toBe(HISTORY_JSON);
+    expect(got[0]?.count).toBe(1);
   });
 
   it("prefers JSON history when the export holds both formats", async () => {

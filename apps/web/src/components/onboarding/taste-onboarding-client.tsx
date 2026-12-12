@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   TakeoutGuide,
-  type TakeoutImportSummary,
+  type TakeoutGuideState,
 } from "@/components/onboarding/takeout-guide";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -176,6 +176,25 @@ function CloseIcon() {
   );
 }
 
+/** The finish screen's line: only what actually arrived from Takeout. */
+function finishSummary(videos: number | null, channels: number | null) {
+  const nf = new Intl.NumberFormat();
+  const parts = [
+    channels !== null ? `${nf.format(channels)} subscriptions` : null,
+    videos !== null ? `${nf.format(videos)} watched videos` : null,
+  ].filter(Boolean);
+  if (parts.length === 0) {
+    return "Your taste profile has been saved. Import your YouTube subscriptions and watch history whenever Google's email arrives.";
+  }
+  const missing =
+    videos === null
+      ? " Your watch history isn't in yet: add it whenever you have it."
+      : channels === null
+        ? " Your subscriptions aren't in yet: add them whenever you have them."
+        : "";
+  return `Your taste profile is saved, and ${parts.join(" and ")} came over from YouTube.${missing}`;
+}
+
 export function TasteOnboardingClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -195,7 +214,13 @@ export function TasteOnboardingClient() {
   const [draftKeyword, setDraftKeyword] = useState("");
   const [keywordsSaved, setKeywordsSaved] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [imported, setImported] = useState<TakeoutImportSummary | null>(null);
+  const [takeout, setTakeout] = useState<TakeoutGuideState>({
+    busy: false,
+    summary: { videos: null, channels: null },
+  });
+  const { videos: importedVideos, channels: importedChannels } =
+    takeout.summary;
+  const importedAny = importedVideos !== null || importedChannels !== null;
   const deckInitialized = useRef(false);
   const setupInitialized = useRef(false);
   const completionRequested = useRef(false);
@@ -298,7 +323,15 @@ export function TasteOnboardingClient() {
   );
   const topicSuggestionsQuery = trpc.taste.topicSuggestions.useQuery(
     undefined,
-    { enabled: step === "keywords" },
+    {
+      enabled: step === "keywords",
+      // Right after a Takeout import the tags are still being looked up in
+      // the background: check back until they cover the history.
+      refetchInterval: (query) => {
+        const cov = query.state.data?.coverage;
+        return cov && cov.lookedUp < cov.watched ? 5000 : false;
+      },
+    },
   );
   const refreshTopicsMutation = trpc.taste.refreshTopicSuggestions.useMutation({
     onSuccess: (data) => utils.taste.topicSuggestions.setData(undefined, data),
@@ -535,19 +568,27 @@ export function TasteOnboardingClient() {
             </p>
           </div>
 
-          <TakeoutGuide onImported={setImported} />
+          <TakeoutGuide
+            onChange={setTakeout}
+            onLater={() => setStep("keywords")}
+          />
 
           <div className="space-y-2 border-t border-[hsl(var(--border))] pt-4">
             <Button
               type="button"
               size="lg"
-              variant={imported ? "default" : "outline"}
+              variant={importedAny ? "default" : "outline"}
               className="w-full"
+              disabled={takeout.busy}
               onClick={() => setStep("keywords")}
             >
-              {imported ? "Continue" : "Continue without importing"}
+              {takeout.busy
+                ? "Importing…"
+                : importedAny
+                  ? "Continue"
+                  : "Continue without importing"}
             </Button>
-            {imported ? null : (
+            {importedAny ? null : (
               <p className="text-center text-xs text-[hsl(var(--muted-foreground))]">
                 Waiting for Google's email? Carry on. This guide stays in
                 Settings under <strong>Import from YouTube</strong>.
@@ -637,6 +678,18 @@ export function TasteOnboardingClient() {
             {topicSuggestionsQuery.isPending ? (
               <p className="text-sm text-[hsl(var(--muted-foreground))]">
                 Reading your watch history…
+              </p>
+            ) : suggestionGroups.topics.length === 0 &&
+              topicData &&
+              topicData.coverage.lookedUp < topicData.coverage.watched ? (
+              <p className="flex items-center gap-2 text-sm">
+                <span
+                  className="size-3.5 shrink-0 rounded-full border-2 border-[hsl(var(--primary))] border-t-transparent motion-safe:animate-spin"
+                  aria-hidden
+                />
+                {importedVideos !== null
+                  ? `${new Intl.NumberFormat().format(importedVideos)} videos imported. Finding your topics; pick some below or continue meanwhile.`
+                  : "Finding topics in your watch history; pick some below or continue meanwhile."}
               </p>
             ) : (
               <SuggestionChips
@@ -903,18 +956,22 @@ export function TasteOnboardingClient() {
               You&apos;re all set
             </h1>
             <p className="text-sm text-[hsl(var(--muted-foreground))]">
-              {imported
-                ? "Your taste profile and your YouTube history are in. Your home feed is ready."
-                : "Your taste profile has been saved. Import your YouTube subscriptions and history whenever Google's email arrives."}
+              {finishSummary(importedVideos, importedChannels)}
             </p>
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2">
             <Button asChild type="button">
-              {imported ? (
+              {importedVideos !== null && importedChannels !== null ? (
                 <Link href="/subscriptions">See your subscriptions</Link>
               ) : (
-                <Link href="/import">Import from YouTube</Link>
+                <Link href="/import">
+                  {importedChannels !== null
+                    ? "Import your watch history"
+                    : importedVideos !== null
+                      ? "Import your subscriptions"
+                      : "Import from YouTube"}
+                </Link>
               )}
             </Button>
             <Button asChild type="button" variant="outline">

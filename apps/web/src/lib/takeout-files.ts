@@ -8,15 +8,35 @@
 
 export type TakeoutKind = "history" | "subscriptions";
 
+/**
+ * What goes to the server: only the Takeout records themselves, rebuilt from
+ * the file, never the file as it was. A history is split into chunks so a
+ * decade of watching doesn't travel as one request.
+ */
 export type TakeoutPayload = {
   kind: TakeoutKind;
   /** Where it came from, for display ("watch-history.json"). */
   name: string;
-  text: string;
+  chunks: string[];
+  /** Distinct videos or channels in it. */
+  count: number;
+  /** History entries left out because Takeout gave them no date. */
+  undated: number;
 };
 
-/** Bigger entries are not a watch history or a subscription list. */
-const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+/** The most we read of one file; a watch history this big is decades long. */
+export const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+/** Records per import request. */
+const CHUNK = 5000;
+
+export class TakeoutTooLargeError extends Error {
+  constructor(name: string, bytes: number) {
+    super(
+      `${baseName(name)} is ${Math.round(bytes / 1024 / 1024)} MB, more than the ${MAX_ENTRY_BYTES / 1024 / 1024} MB this import reads.`,
+    );
+    this.name = "TakeoutTooLargeError";
+  }
+}
 
 function baseName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -36,47 +56,141 @@ function isSubscriptionsName(path: string): boolean {
   );
 }
 
-/**
- * What a file holds, judged by its content (the name only breaks ties): a
- * Takeout watch history lists video links, a subscription list channel links.
- * Search history has the same shape as watch history but links to searches.
- */
-export function classifyTakeoutText(
-  name: string,
-  text: string,
-): TakeoutKind | null {
-  const head = text.replace(/^\uFEFF/, "").trimStart();
-  const lower = name.toLowerCase();
-  if (
-    lower.endsWith(".csv") ||
-    (!head.startsWith("[") && !head.startsWith("<"))
-  ) {
-    const firstLine = head.split(/\r?\n/, 1)[0] ?? "";
-    const channelLinks = /youtube\.com\/channel\/UC[\w-]{22}/.test(head);
-    const channelHeader =
-      /channel/i.test(firstLine) || isSubscriptionsName(name);
-    return channelLinks && channelHeader ? "subscriptions" : null;
+function chunked<T>(items: readonly T[], wrap: (part: T[]) => string) {
+  const out: string[] = [];
+  for (let i = 0; i < items.length; i += CHUNK) {
+    out.push(wrap(items.slice(i, i + CHUNK)));
   }
-  if (head.startsWith("[") || head.startsWith("<")) {
-    if (!/youtube\.com\/watch\?v=|youtu\.be\//.test(head)) return null;
-    if (isHistoryName(name)) return "history";
-    // Unknown name: a watch history has far more video links than searches.
-    const videos = head.match(/watch\?v=/g)?.length ?? 0;
-    const searches = head.match(/search_query=/g)?.length ?? 0;
-    return videos > searches ? "history" : null;
-  }
-  return null;
+  return out;
 }
 
-/** A plain file the user dropped, or null when it is not one we import. */
+const WATCH_ID = /youtube\.com\/watch\?v=([\w-]{11})|youtu\.be\/([\w-]{11})/;
+const CHANNEL_ID = /youtube\.com\/channel\/(UC[\w-]{22})/;
+
+type HistoryEntry = {
+  title?: string;
+  titleUrl: string;
+  subtitles?: { name: string; url: string }[];
+  time: string;
+};
+
+/**
+ * A Takeout watch-history.json: the records YouTube wrote ("header":
+ * "YouTube", a watch link, a date), with every other field dropped.
+ */
+function historyFromJson(text: string): HistoryEntry[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const out: HistoryEntry[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    if (typeof o.header !== "string" || !/youtube/i.test(o.header)) continue;
+    if (typeof o.titleUrl !== "string" || !WATCH_ID.test(o.titleUrl)) continue;
+    const time = typeof o.time === "string" ? o.time : "";
+    const entry: HistoryEntry = { titleUrl: o.titleUrl, time };
+    if (typeof o.title === "string") entry.title = o.title;
+    const sub = Array.isArray(o.subtitles) ? o.subtitles[0] : undefined;
+    if (sub && typeof sub === "object") {
+      const { name, url } = sub as Record<string, unknown>;
+      if (typeof name === "string" && typeof url === "string") {
+        entry.subtitles = [{ name, url }];
+      }
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+/** The record cells of a Takeout watch-history.html, and nothing around them. */
+const HTML_CELL =
+  /<div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">[\s\S]*?<\/div>/g;
+
+function historyFromHtml(text: string): string[] {
+  return [...text.matchAll(HTML_CELL)]
+    .map((m) => m[0])
+    .filter((cell) => WATCH_ID.test(cell));
+}
+
+function videoIdOf(url: string): string | undefined {
+  const m = url.match(WATCH_ID);
+  return m?.[1] ?? m?.[2];
+}
+
+/**
+ * The Takeout records in a file, or null when it holds none: a watch history
+ * as YouTube writes it (JSON or HTML), or a subscription list. Anything else,
+ * a note with a YouTube link in it included, is not sent anywhere.
+ */
+export function extractTakeout(
+  name: string,
+  text: string,
+): TakeoutPayload | null {
+  const body = text.replace(/^\uFEFF/, "");
+  const head = body.trimStart();
+  const display = baseName(name);
+  if (head.startsWith("[")) {
+    const entries = historyFromJson(head);
+    if (!entries || entries.length === 0) return null;
+    // Without a date a record can't be told apart from a later import of it.
+    const dated = entries.filter((e) => Number.isFinite(Date.parse(e.time)));
+    const ids = new Set(dated.map((e) => videoIdOf(e.titleUrl)));
+    return {
+      kind: "history",
+      name: display,
+      chunks: chunked(dated, (part) => JSON.stringify(part)),
+      count: ids.size,
+      undated: entries.length - dated.length,
+    };
+  }
+  if (head.startsWith("<")) {
+    const cells = historyFromHtml(head);
+    if (cells.length === 0) return null;
+    const ids = new Set(cells.map((c) => videoIdOf(c)));
+    return {
+      kind: "history",
+      name: display,
+      chunks: chunked(cells, (part) => part.join("\n")),
+      count: ids.size,
+      undated: 0,
+    };
+  }
+  const lines = head.split(/\r?\n/);
+  const firstLine = lines[0] ?? "";
+  if (!/channel/i.test(firstLine) && !isSubscriptionsName(name)) return null;
+  const ids = new Set<string>();
+  for (const line of lines) {
+    const id = line.match(CHANNEL_ID)?.[1];
+    if (id) ids.add(id);
+  }
+  if (ids.size === 0) return null;
+  const rows = [...ids].map(
+    (id) => `${id},https://www.youtube.com/channel/${id},`,
+  );
+  return {
+    kind: "subscriptions",
+    name: display,
+    chunks: chunked(rows, (part) =>
+      ["Channel Id,Channel Url,Channel Title", ...part].join("\n"),
+    ),
+    count: ids.size,
+    undated: 0,
+  };
+}
+
+/** A plain file the user dropped, or null when it holds no Takeout records. */
 export async function readTakeoutFile(
   file: Blob,
   name: string,
 ): Promise<TakeoutPayload | null> {
-  if (file.size > MAX_ENTRY_BYTES) return null;
-  const text = await file.text();
-  const kind = classifyTakeoutText(name, text);
-  return kind ? { kind, name: baseName(name), text } : null;
+  if (file.size > MAX_ENTRY_BYTES)
+    throw new TakeoutTooLargeError(name, file.size);
+  return extractTakeout(name, await file.text());
 }
 
 export function isZipName(name: string): boolean {
@@ -197,6 +311,11 @@ async function entryText(file: Blob, entry: ZipEntry): Promise<string> {
     const { done, value } = await reader.read();
     if (done) break;
     text += value;
+    // The size in the directory could lie; stop at what was actually inflated.
+    if (text.length > MAX_ENTRY_BYTES) {
+      await reader.cancel();
+      throw new TakeoutTooLargeError(entry.name, text.length);
+    }
   }
   return text;
 }
@@ -204,7 +323,8 @@ async function entryText(file: Blob, entry: ZipEntry): Promise<string> {
 /**
  * The watch history and subscription list inside a Takeout .zip. Entries are
  * picked by name first (cheap), then confirmed by content; a split export may
- * hold only one of them, or neither.
+ * hold only one of them, or neither. Each entry is read and reduced to its
+ * records before the next is opened.
  */
 export async function readTakeoutZip(file: Blob): Promise<TakeoutPayload[]> {
   const { offset, size } = await centralDirectory(file);
@@ -212,8 +332,6 @@ export async function readTakeoutZip(file: Blob): Promise<TakeoutPayload[]> {
   const candidates = entries.filter(
     (e) =>
       !e.name.endsWith("/") &&
-      e.size <= MAX_ENTRY_BYTES &&
-      /\.(json|html|csv)$/i.test(e.name) &&
       ((/\.csv$/i.test(e.name) && isSubscriptionsName(e.name)) ||
         (/\.(json|html)$/i.test(e.name) && isHistoryName(e.name))),
   );
@@ -223,11 +341,13 @@ export async function readTakeoutZip(file: Blob): Promise<TakeoutPayload[]> {
   );
   const found = new Map<TakeoutKind, TakeoutPayload>();
   for (const entry of candidates) {
-    const text = await entryText(file, entry);
-    const kind = classifyTakeoutText(entry.name, text);
-    if (kind && !found.has(kind)) {
-      found.set(kind, { kind, name: baseName(entry.name), text });
+    const kind = /\.csv$/i.test(entry.name) ? "subscriptions" : "history";
+    if (found.has(kind)) continue;
+    if (entry.size > MAX_ENTRY_BYTES) {
+      throw new TakeoutTooLargeError(entry.name, entry.size);
     }
+    const payload = extractTakeout(entry.name, await entryText(file, entry));
+    if (payload) found.set(payload.kind, payload);
   }
   return [...found.values()];
 }

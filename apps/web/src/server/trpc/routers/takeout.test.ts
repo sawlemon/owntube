@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { extractTakeout } from "@/lib/takeout-files";
 import { playSessions, users, watchHistory } from "@/server/db/schema";
 import { appRouter } from "@/server/trpc/root";
 import { createTestDb } from "@/test/db";
@@ -121,6 +122,62 @@ describe("takeoutRouter", () => {
     expect(rows[0]?.videoId).toBe("dQw4w9WgXcQ");
     expect(rows[0]?.completed).toBe(1);
     expect(rows[0]?.durationWatched).toBeGreaterThan(0);
+    sqlite.close();
+  });
+
+  it("adds no play for an undated record, however often it is imported", async () => {
+    const { db, sqlite } = createTestDb();
+    const ts = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "undated@example.com",
+        passwordHash: "x",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      .returning({ id: users.id })
+      .get();
+    const caller = appRouter.createCaller({ db, userId: user.id });
+    const payloadJson = JSON.stringify([
+      { titleUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
+    ]);
+    for (let i = 0; i < 2; i++) {
+      const res = await caller.takeout.importHistory({
+        payloadJson,
+        replaceExisting: false,
+      });
+      expect(res.plays).toBe(0);
+    }
+    expect(db.select().from(watchHistory).all()).toHaveLength(1);
+    expect(db.select().from(playSessions).all()).toHaveLength(0);
+    sqlite.close();
+  });
+
+  it("imports the record cells the onboarding guide sends", async () => {
+    const { db, sqlite } = createTestDb();
+    const ts = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "guide@example.com",
+        passwordHash: "x",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      .returning({ id: users.id })
+      .get();
+    const caller = appRouter.createCaller({ db, userId: user.id });
+    const html = `<html><div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">Watched <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">Never Gonna Give You Up</a><br><a href="https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw">Rick Astley</a><br>Jan 1, 2026, 10:00:00 AM CET<br></div></html>`;
+    const payload = extractTakeout("watch-history.html", html);
+    const res = await caller.takeout.importHistory({
+      payloadJson: payload?.chunks[0] ?? "",
+      replaceExisting: false,
+    });
+    expect(res.imported).toBe(1);
+    const row = db.select().from(watchHistory).get();
+    expect(row?.channelName).toBe("Rick Astley");
+    expect(row?.videoTitle).toBe("Never Gonna Give You Up");
     sqlite.close();
   });
 

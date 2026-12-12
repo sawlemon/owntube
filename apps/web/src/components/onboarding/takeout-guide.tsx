@@ -26,13 +26,19 @@ const REQUESTED_KEY = "owntube:takeout-requested-at";
 
 type Slot =
   | { state: "waiting" }
-  | { state: "importing"; name: string }
+  | { state: "importing"; name: string; part: number; parts: number }
   | { state: "done"; name: string; count: number }
   | { state: "error"; message: string };
 
+/** What has actually arrived so far; null for a kind not imported yet. */
 export type TakeoutImportSummary = {
-  videos: number;
-  channels: number;
+  videos: number | null;
+  channels: number | null;
+};
+
+export type TakeoutGuideState = {
+  busy: boolean;
+  summary: TakeoutImportSummary;
 };
 
 type GuideStep = {
@@ -49,9 +55,10 @@ const STEPS: readonly GuideStep[] = [
     title: "Open Google Takeout",
     body: (
       <>
-        Sign in with the Google account you use on YouTube. The button below
-        opens Takeout with <strong>only YouTube</strong> already ticked, so you
-        can skip the long list of Google products.
+        Sign in with the Google account you use on YouTube. The button opens
+        Takeout with <strong>only YouTube</strong> ticked. If every Google
+        product is ticked instead, click <strong>Deselect all</strong>, then
+        tick <strong>YouTube and YouTube Music</strong>.
       </>
     ),
     art: <OpenTakeoutArt />,
@@ -90,9 +97,11 @@ const STEPS: readonly GuideStep[] = [
     body: (
       <>
         Scroll down, press <strong>Next step</strong>, keep{" "}
+        <strong>Send download link via email</strong>,{" "}
         <strong>Export once</strong> and <strong>.zip</strong>, then{" "}
-        <strong>Create export</strong>. Google emails you a download link,
-        usually within minutes, sometimes a few hours for long histories.
+        <strong>Create export</strong>. Google emails you when it's ready:
+        usually within minutes, but a long history can take hours, rarely a few
+        days.
       </>
     ),
     art: <ExportArt />,
@@ -141,6 +150,19 @@ function timeAgo(ms: number): string {
   return rtf.format(-Math.round(hours / 24), "day");
 }
 
+/** Phones and tablets pick files; there is nothing to drag. */
+function useTouchScreen(): boolean {
+  const [touch, setTouch] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(pointer: coarse)");
+    setTouch(mq.matches);
+    const on = (e: MediaQueryListEvent) => setTouch(e.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  return touch;
+}
+
 const nf = new Intl.NumberFormat();
 
 function Stepper({
@@ -161,6 +183,7 @@ function Stepper({
               type="button"
               onClick={() => onPick(i)}
               aria-current={active ? "step" : undefined}
+              aria-label={`Step ${i + 1}: ${s.short}${done ? " (done)" : ""}`}
               className="group flex w-full flex-col items-center gap-1.5 rounded-lg py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
             >
               <span
@@ -209,9 +232,11 @@ function SlotCard({
     <div
       className={cn(
         "flex items-center gap-3 rounded-xl border p-3 transition-colors",
-        slot.state === "done"
-          ? "border-[hsl(var(--primary)_/_0.5)] bg-[hsl(var(--primary)_/_0.08)]"
-          : "border-[hsl(var(--border))]",
+        slot.state === "done" &&
+          "border-[hsl(var(--primary)_/_0.5)] bg-[hsl(var(--primary)_/_0.08)]",
+        slot.state === "error" && "border-[hsl(var(--destructive)_/_0.5)]",
+        (slot.state === "waiting" || slot.state === "importing") &&
+          "border-[hsl(var(--border))]",
       )}
     >
       <span
@@ -224,24 +249,29 @@ function SlotCard({
       >
         {slot.state === "done" ? "✓" : icon}
       </span>
-      <span className="min-w-0">
+      <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold">
           {slot.state === "done" ? `${nf.format(slot.count)} ${unit}` : label}
         </span>
-        <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
-          {slot.state === "waiting" ? "Waiting for your file" : null}
-          {slot.state === "importing" ? `Importing ${slot.name}…` : null}
-          {slot.state === "done" ? `${label} · ${slot.name}` : null}
-          {slot.state === "error" ? (
-            <span className="text-[hsl(var(--destructive))]">
-              {slot.message}
-            </span>
-          ) : null}
-        </span>
+        {slot.state === "error" ? (
+          <span className="block text-xs text-[hsl(var(--destructive))]">
+            {slot.message}
+          </span>
+        ) : (
+          <span className="block truncate text-xs text-[hsl(var(--muted-foreground))]">
+            {slot.state === "waiting" ? "Not imported yet" : null}
+            {slot.state === "importing"
+              ? slot.parts > 1
+                ? `Importing part ${slot.part} of ${slot.parts}…`
+                : `Importing ${slot.name}…`
+              : null}
+            {slot.state === "done" ? `${label} · ${slot.name}` : null}
+          </span>
+        )}
       </span>
       {slot.state === "importing" ? (
         <span
-          className="ml-auto size-4 shrink-0 animate-spin rounded-full border-2 border-[hsl(var(--primary))] border-t-transparent"
+          className="size-4 shrink-0 rounded-full border-2 border-[hsl(var(--primary))] border-t-transparent motion-safe:animate-spin"
           aria-hidden
         />
       ) : null}
@@ -277,15 +307,20 @@ const ClockIcon = (
 function DropZone({
   busy,
   compact,
+  touch,
   onFiles,
 }: {
   busy: boolean;
   /** After an import: a slim strip for adding the rest. */
   compact: boolean;
+  touch: boolean;
   onFiles: (files: File[]) => void;
 }) {
   const inputId = useId();
   const [dragging, setDragging] = useState(false);
+  const idle = touch
+    ? "Choose your Takeout .zip"
+    : "Drop your Takeout .zip here";
   return (
     <label
       htmlFor={inputId}
@@ -300,7 +335,7 @@ function DropZone({
         if (!busy) onFiles([...e.dataTransfer.files]);
       }}
       className={cn(
-        "flex cursor-pointer items-center rounded-2xl border-2 border-dashed px-4 text-center transition-colors",
+        "flex cursor-pointer items-center rounded-2xl border-2 border-dashed px-4 text-center transition-colors focus-within:ring-2 focus-within:ring-[hsl(var(--ring))]",
         compact ? "justify-center gap-3 py-3" : "flex-col gap-2 py-8",
         dragging
           ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary)_/_0.08)]"
@@ -332,19 +367,25 @@ function DropZone({
       </span>
       {compact ? (
         <span className="text-sm font-medium">
-          {busy ? "Reading…" : "Add another file"}
+          {busy ? "Importing…" : "Add another file"}
         </span>
       ) : (
         <>
           <span className="text-base font-semibold">
-            {busy ? "Reading your Takeout…" : "Drop your Takeout .zip here"}
+            {busy ? "Reading your Takeout…" : idle}
           </span>
           <span className="text-sm text-[hsl(var(--muted-foreground))]">
-            or{" "}
-            <span className="font-medium text-[hsl(var(--primary))]">
-              choose files
-            </span>{" "}
-            · .zip, .json, .html or .csv
+            {touch ? (
+              "Tap to pick it from Downloads or Files · .zip, .json, .html or .csv"
+            ) : (
+              <>
+                or{" "}
+                <span className="font-medium text-[hsl(var(--primary))]">
+                  choose files
+                </span>{" "}
+                · .zip, .json, .html or .csv
+              </>
+            )}
           </span>
         </>
       )}
@@ -368,27 +409,34 @@ function DropZone({
 /**
  * Walks a new user through Google Takeout, step by step, and imports what they
  * bring back: subscriptions and watch history. Used in onboarding and on
- * /import, where people return once Google's email arrives.
+ * /import, where people return once Google's email arrives. Only Takeout
+ * records leave the browser (see lib/takeout-files), one file at a time.
  */
 export function TakeoutGuide({
-  onImported,
+  onChange,
+  onLater,
 }: {
-  onImported?: (summary: TakeoutImportSummary) => void;
+  onChange?: (state: TakeoutGuideState) => void;
+  /** Shown next to each step's main action: leave the guide for now. */
+  onLater?: () => void;
 }) {
   const utils = trpc.useUtils();
   const historyMutation = trpc.takeout.importHistory.useMutation();
   const subscriptionsMutation = trpc.takeout.importSubscriptions.useMutation();
+  const touch = useTouchScreen();
 
   const [step, setStep] = useState(0);
   const [requestedAt, setRequestedAt] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notices, setNotices] = useState<string[]>([]);
   const [slots, setSlots] = useState<Record<TakeoutKind, Slot>>({
     subscriptions: { state: "waiting" },
     history: { state: "waiting" },
   });
   const headingRef = useRef<HTMLHeadingElement>(null);
   const moved = useRef(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   // Coming back after Google's email: open straight on the drop zone.
   useEffect(() => {
@@ -401,6 +449,17 @@ export function TakeoutGuide({
   useEffect(() => {
     if (moved.current) headingRef.current?.focus();
   }, [step]);
+
+  useEffect(() => {
+    const count = (s: Slot) => (s.state === "done" ? s.count : null);
+    onChangeRef.current?.({
+      busy,
+      summary: {
+        videos: count(slots.history),
+        channels: count(slots.subscriptions),
+      },
+    });
+  }, [busy, slots]);
 
   const go = (i: number) => {
     moved.current = true;
@@ -419,72 +478,84 @@ export function TakeoutGuide({
   const setSlot = (kind: TakeoutKind, slot: Slot) =>
     setSlots((prev) => ({ ...prev, [kind]: slot }));
 
-  async function importPayload(p: TakeoutPayload): Promise<number> {
-    setSlot(p.kind, { state: "importing", name: p.name });
+  /** Sends one file's records, part by part; true when they all went in. */
+  async function importPayload(p: TakeoutPayload): Promise<boolean> {
+    const parts = p.chunks.length;
     try {
-      const count =
-        p.kind === "history"
-          ? (
-              await historyMutation.mutateAsync({
-                payloadJson: p.text,
-                replaceExisting: false,
-              })
-            ).imported
-          : (
-              await subscriptionsMutation.mutateAsync({
-                payloadCsv: p.text,
-                replaceExisting: false,
-              })
-            ).imported;
-      setSlot(p.kind, { state: "done", name: p.name, count });
-      return count;
+      for (let i = 0; i < parts; i++) {
+        setSlot(p.kind, {
+          state: "importing",
+          name: p.name,
+          part: i + 1,
+          parts,
+        });
+        const chunk = p.chunks[i] ?? "";
+        if (p.kind === "history") {
+          await historyMutation.mutateAsync({
+            payloadJson: chunk,
+            replaceExisting: false,
+          });
+        } else {
+          await subscriptionsMutation.mutateAsync({
+            payloadCsv: chunk,
+            replaceExisting: false,
+          });
+        }
+      }
+      setSlot(p.kind, { state: "done", name: p.name, count: p.count });
+      return true;
     } catch (e) {
+      const why = e instanceof Error ? e.message : "the server refused it";
       setSlot(p.kind, {
         state: "error",
-        message: e instanceof Error ? e.message : "Import failed.",
+        message: `Couldn't import ${p.name}: ${why}. Try dropping it again.`,
       });
-      return 0;
+      return false;
     }
+  }
+
+  async function readFile(file: File): Promise<TakeoutPayload[]> {
+    if (isZipName(file.name)) return readTakeoutZip(file);
+    const one = await readTakeoutFile(file, file.name);
+    return one ? [one] : [];
   }
 
   async function onFiles(files: File[]) {
     setBusy(true);
-    setNotice(null);
-    const payloads: TakeoutPayload[] = [];
-    const ignored: string[] = [];
+    setNotices([]);
+    const notes: string[] = [];
+    let imported = false;
+    // One file at a time: each is read, reduced and sent before the next is
+    // opened, so a split export never sits in memory all at once.
     for (const file of files) {
+      let found: TakeoutPayload[];
       try {
-        if (isZipName(file.name)) {
-          const found = await readTakeoutZip(file);
-          if (found.length === 0) ignored.push(file.name);
-          payloads.push(...found);
-        } else {
-          const found = await readTakeoutFile(file, file.name);
-          if (found) payloads.push(found);
-          else ignored.push(file.name);
-        }
+        found = await readFile(file);
       } catch (e) {
-        ignored.push(
-          `${file.name} (${e instanceof Error ? e.message : "unreadable"})`,
+        notes.push(
+          e instanceof Error ? e.message : `Couldn't read ${file.name}.`,
         );
+        continue;
+      }
+      if (found.length === 0) {
+        notes.push(
+          isZipName(file.name)
+            ? `${file.name} has no YouTube history or subscriptions. If Google split your export into several .zip files, add the others.`
+            : `${file.name} isn't a Takeout watch history or subscription list, so it wasn't sent.`,
+        );
+        continue;
+      }
+      for (const p of found) {
+        if (await importPayload(p)) imported = true;
+        if (p.undated > 0) {
+          notes.push(
+            `${nf.format(p.undated)} entries in ${p.name} had no date and were left out.`,
+          );
+        }
       }
     }
-
-    const summary: TakeoutImportSummary = { videos: 0, channels: 0 };
-    for (const p of payloads) {
-      const count = await importPayload(p);
-      if (p.kind === "history") summary.videos += count;
-      else summary.channels += count;
-    }
-
-    if (ignored.length > 0) {
-      setNotice(
-        payloads.length === 0
-          ? `No watch history or subscriptions found in ${ignored.join(", ")}. If Google split your export into several .zip files, drop the others too.`
-          : `Skipped ${ignored.join(", ")}: no YouTube history or subscriptions in it.`,
-      );
-    }
-    if (summary.videos + summary.channels > 0) {
+    setNotices(notes);
+    if (imported) {
       writeRequestedAt(null);
       setRequestedAt(null);
       await Promise.all([
@@ -494,14 +565,24 @@ export function TakeoutGuide({
         utils.feed.invalidate(),
         utils.taste.invalidate(),
       ]);
-      onImported?.(summary);
     }
     setBusy(false);
   }
 
   const current = STEPS[step] ?? STEPS[0];
-  const doneSlots = Object.values(slots).filter((s) => s.state === "done");
-  const allDone = doneSlots.length === 2;
+  const anyDone = Object.values(slots).some((s) => s.state === "done");
+  const allDone =
+    slots.history.state === "done" && slots.subscriptions.state === "done";
+  const missing = (Object.keys(slots) as TakeoutKind[]).find(
+    (k) => slots[k].state !== "done",
+  );
+  const title =
+    step === IMPORT_STEP && touch ? "Add your Takeout here" : current?.title;
+  const later = onLater ? (
+    <Button type="button" variant="ghost" onClick={onLater}>
+      Do this later
+    </Button>
+  ) : null;
 
   return (
     <div className="space-y-5">
@@ -517,41 +598,48 @@ export function TakeoutGuide({
             tabIndex={-1}
             className="text-xl font-bold tracking-tight focus:outline-none"
           >
-            {current?.title}
+            {title}
           </h2>
           <p className="text-sm leading-relaxed text-[hsl(var(--muted-foreground))]">
-            {current?.body}
+            {step === IMPORT_STEP && touch
+              ? "Download the .zip from Google's email, then tap below and pick it: no need to unzip."
+              : current?.body}
           </p>
         </div>
 
-        {current?.art}
-
+        {/* The real action comes before the drawing, so a phone shows it
+            without scrolling. */}
         {step === 0 ? (
-          <Button asChild size="lg" className="w-full">
-            <a
-              href={TAKEOUT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => go(1)}
-            >
-              Open Google Takeout
-              <svg viewBox="0 0 16 16" aria-hidden>
-                <title>Opens in a new tab</title>
-                <path
-                  d="M6 3h7v7M13 3 4 12"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </a>
-          </Button>
+          <div className="flex flex-col gap-2 sm:flex-row-reverse">
+            <Button asChild size="lg" className="sm:flex-1">
+              <a
+                href={TAKEOUT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => go(1)}
+              >
+                Open Google Takeout
+                <svg viewBox="0 0 16 16" aria-hidden>
+                  <title>Opens in a new tab</title>
+                  <path
+                    d="M6 3h7v7M13 3 4 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </a>
+            </Button>
+            {later}
+          </div>
         ) : null}
+
+        {current?.art}
 
         {step === IMPORT_STEP ? (
           <div className="space-y-3">
-            {requestedAt !== null && doneSlots.length === 0 ? (
+            {requestedAt !== null && !anyDone ? (
               <p className="rounded-xl bg-[hsl(var(--muted))] px-3 py-2.5 text-sm">
                 You created your export {timeAgo(requestedAt)}. Look for an
                 email from Google:{" "}
@@ -560,10 +648,11 @@ export function TakeoutGuide({
             ) : null}
             <DropZone
               busy={busy}
-              compact={doneSlots.length > 0}
+              compact={anyDone}
+              touch={touch}
               onFiles={(f) => void onFiles(f)}
             />
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid gap-2 sm:grid-cols-2" aria-live="polite">
               <SlotCard
                 label="Subscriptions"
                 unit="channels"
@@ -577,47 +666,55 @@ export function TakeoutGuide({
                 icon={ClockIcon}
               />
             </div>
-            {notice ? (
-              <output className="block text-sm text-[hsl(var(--muted-foreground))]">
-                {notice}
-              </output>
+            {notices.length > 0 ? (
+              <ul
+                aria-live="polite"
+                className="space-y-1 rounded-xl border border-[hsl(var(--border))] px-3 py-2.5 text-sm text-[hsl(var(--muted-foreground))]"
+              >
+                {notices.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
             ) : null}
-            {allDone ? (
+            {anyDone && !busy ? (
               <output className="block rounded-xl border border-[hsl(var(--primary)_/_0.4)] bg-[hsl(var(--primary)_/_0.08)] px-3 py-2.5 text-sm font-medium motion-safe:animate-[ot-toast-in_0.3s_ease]">
-                Your YouTube just moved in. Subscriptions fill your feed, and
-                recommendations now learn from what you watched.
+                {allDone
+                  ? "Your YouTube just moved in. Subscriptions fill your feed, and recommendations now learn from what you watched."
+                  : `Nice start. Your ${missing === "history" ? "watch history" : "subscription list"} is still missing: add it from the same .zip, or later from Settings.`}
               </output>
             ) : null}
             <p className="text-xs text-[hsl(var(--muted-foreground))]">
-              The .zip is opened in your browser; only the watch history and
-              subscription list are sent, and only to this OwnTube server.
+              Your file is opened in this browser. Only the watch-history and
+              subscription records are sent, and only to this OwnTube server.
             </p>
           </div>
         ) : null}
       </div>
 
-      {step < IMPORT_STEP ? (
+      {step > 0 && step < IMPORT_STEP ? (
         <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => go(step - 1)}
-            disabled={step === 0}
-          >
+          <Button type="button" variant="ghost" onClick={() => go(step - 1)}>
             Back
           </Button>
-          <Button
-            type="button"
-            variant={step === 0 ? "outline" : "default"}
-            className="flex-1"
-            onClick={onNext}
-          >
+          <Button type="button" className="flex-1" onClick={onNext}>
             {current?.next ?? "Next"}
           </Button>
         </div>
       ) : null}
       {step < IMPORT_STEP ? (
         <p className="text-center text-sm text-[hsl(var(--muted-foreground))]">
+          {step === 0 ? (
+            <>
+              <button
+                type="button"
+                className="font-medium text-[hsl(var(--primary))] underline-offset-4 hover:underline"
+                onClick={onNext}
+              >
+                {current?.next}
+              </button>
+              {" · "}
+            </>
+          ) : null}
           Already have your Takeout?{" "}
           <button
             type="button"

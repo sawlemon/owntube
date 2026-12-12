@@ -171,6 +171,8 @@ type TakeoutHtmlRow = {
   videoId: string;
   channelId: string;
   startedAt: number;
+  /** False when the date couldn't be read and startedAt is the import time. */
+  dated: boolean;
   videoTitle: string | null;
   channelName: string | null;
 };
@@ -197,12 +199,14 @@ function parseRowsFromTakeoutHtml(payload: string): TakeoutHtmlRow[] {
       (links[1]?.index ?? 0) + (links[1]?.[0]?.length ?? 0),
     );
     const dateText = stripHtml(trailing);
-    const startedAt = parseTakeoutDate(dateText) ?? nowUnix();
+    const parsedAt = parseTakeoutDate(dateText);
+    const startedAt = parsedAt ?? nowUnix();
     const channelName = stripHtml(links[1]?.[2] ?? "") || null;
     rows.push({
       videoId,
       channelId,
       startedAt,
+      dated: parsedAt !== null,
       videoTitle: parseTakeoutTitle(stripHtml(links[0]?.[2] ?? "")),
       channelName,
     });
@@ -319,6 +323,9 @@ export const takeoutRouter = router({
         videoTitle: string | null;
         channelName: string | null;
       }> = [];
+      // Indexes into rows of records without a date: their startedAt is now,
+      // so as plays they would be added again on every re-import.
+      const undated = new Set<number>();
 
       const raw = input.payloadJson.trim();
       const looksLikeHtml =
@@ -329,6 +336,7 @@ export const takeoutRouter = router({
       if (looksLikeHtml) {
         const htmlRows = parseRowsFromTakeoutHtml(raw);
         for (const item of htmlRows) {
+          if (!item.dated) undated.add(rows.length);
           rows.push({
             userId: ctx.userId,
             videoId: item.videoId,
@@ -367,6 +375,7 @@ export const takeoutRouter = router({
           const startedAt = Number.isFinite(dt)
             ? Math.floor(dt / 1000)
             : nowUnix();
+          if (!Number.isFinite(dt)) undated.add(rows.length);
           const channelId = parseChannelId(o.subtitles) ?? "unknown";
           rows.push({
             userId: ctx.userId,
@@ -403,7 +412,11 @@ export const takeoutRouter = router({
             .run();
         }
         // Every listed watch, rewatches included, for replay counts and gaps.
-        plays = importTakeoutPlays(tx, ctx.userId, rows);
+        plays = importTakeoutPlays(
+          tx,
+          ctx.userId,
+          rows.filter((_, i) => !undated.has(i)),
+        );
         for (const r of latest) {
           // A video already in the history (watched here) keeps its own row;
           // the import only fills in a title or channel name it lacks, so

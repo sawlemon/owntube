@@ -14,7 +14,7 @@ export default async function ImportPage() {
       <div className="mx-auto w-full max-w-xl">
         <PageHeader
           title="Import from YouTube"
-          subtitle="Bring your subscriptions and watch history over from Google Takeout. Importing again later is safe: nothing is duplicated."
+          subtitle="Bring your subscriptions and watch history over from Google Takeout. Importing the same export again won't add anything twice."
         />
         <section className="ot-surface-card p-5 shadow-sm sm:p-6">
           <TakeoutGuide />
