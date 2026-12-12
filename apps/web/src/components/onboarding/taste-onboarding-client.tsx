@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  TakeoutGuide,
+  type TakeoutGuideState,
+} from "@/components/onboarding/takeout-guide";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VideoThumbnailImg } from "@/components/videos/video-thumbnail-img";
@@ -14,7 +18,8 @@ import { TRENDING_REGION_OPTIONS } from "@/lib/trending-regions";
 import type { UnifiedVideo } from "@/server/catalog/types";
 import { trpc } from "@/trpc/react";
 
-type Step = "setup" | "keywords" | "videos" | "finish";
+const STEPS = ["setup", "import", "keywords", "videos", "finish"] as const;
+type Step = (typeof STEPS)[number];
 
 const SUGGESTED_KEYWORDS: readonly string[] = [
   "linux",
@@ -171,6 +176,29 @@ function CloseIcon() {
   );
 }
 
+/** The finish screen's line: only what actually arrived from Takeout. */
+function finishSummary(videos: number | null, channels: number | null) {
+  const nf = new Intl.NumberFormat();
+  const parts = [
+    channels !== null
+      ? `${nf.format(channels)} ${channels === 1 ? "subscription" : "subscriptions"}`
+      : null,
+    videos !== null
+      ? `${nf.format(videos)} watched ${videos === 1 ? "video" : "videos"}`
+      : null,
+  ].filter(Boolean);
+  if (parts.length === 0) {
+    return "Your taste profile has been saved. Import your YouTube subscriptions and watch history whenever Google's email arrives.";
+  }
+  const missing =
+    videos === null
+      ? " Your watch history isn't in yet: add it whenever you have it."
+      : channels === null
+        ? " Your subscriptions aren't in yet: add them whenever you have them."
+        : "";
+  return `Your taste profile is saved, and ${parts.join(" and ")} came over from YouTube.${missing}`;
+}
+
 export function TasteOnboardingClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -190,6 +218,13 @@ export function TasteOnboardingClient() {
   const [draftKeyword, setDraftKeyword] = useState("");
   const [keywordsSaved, setKeywordsSaved] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [takeout, setTakeout] = useState<TakeoutGuideState>({
+    busy: false,
+    summary: { videos: null, channels: null },
+  });
+  const { videos: importedVideos, channels: importedChannels } =
+    takeout.summary;
+  const importedAny = importedVideos !== null || importedChannels !== null;
   const deckInitialized = useRef(false);
   const setupInitialized = useRef(false);
   const completionRequested = useRef(false);
@@ -290,9 +325,25 @@ export function TasteOnboardingClient() {
     undefined,
     { enabled: step === "keywords" },
   );
+  const topicStall = useRef({ lookedUp: -1, since: 0 });
   const topicSuggestionsQuery = trpc.taste.topicSuggestions.useQuery(
     undefined,
-    { enabled: step === "keywords" },
+    {
+      enabled: step === "keywords",
+      // Right after a Takeout import the tags are still being looked up in
+      // the background: check back until they cover the history.
+      refetchInterval: (query) => {
+        const cov = query.state.data?.coverage;
+        if (!cov || cov.lookedUp >= cov.watched) return false;
+        // Stop after a minute without progress; Refresh still works.
+        const stall = topicStall.current;
+        if (cov.lookedUp !== stall.lookedUp) {
+          stall.lookedUp = cov.lookedUp;
+          stall.since = Date.now();
+        }
+        return Date.now() - stall.since < 60_000 ? 5000 : false;
+      },
+    },
   );
   const refreshTopicsMutation = trpc.taste.refreshTopicSuggestions.useMutation({
     onSuccess: (data) => utils.taste.topicSuggestions.setData(undefined, data),
@@ -338,7 +389,7 @@ export function TasteOnboardingClient() {
         utils.feed.home.invalidate(),
         utils.live.list.invalidate(),
       ]);
-      setStep("keywords");
+      setStep("import");
     } catch (e) {
       setMessage(
         e instanceof Error ? e.message : "Could not save setup preferences.",
@@ -446,22 +497,14 @@ export function TasteOnboardingClient() {
       <header className="space-y-3">
         <div className="flex items-center justify-between gap-3 text-xs font-medium uppercase tracking-wide text-[hsl(var(--muted-foreground))]">
           <span>
-            Step{" "}
-            {step === "setup"
-              ? "1"
-              : step === "keywords"
-                ? "2"
-                : step === "videos"
-                  ? "3"
-                  : "4"}{" "}
-            of 4
+            Step {STEPS.indexOf(step) + 1} of {STEPS.length}
           </span>
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => void onSkipEntirely()}
-            disabled={skipMutation.isPending}
+            disabled={skipMutation.isPending || takeout.busy}
           >
             Skip all
           </Button>
@@ -473,14 +516,7 @@ export function TasteOnboardingClient() {
           <div
             className="h-full rounded-full bg-[hsl(var(--primary))] transition-all duration-300"
             style={{
-              width:
-                step === "setup"
-                  ? "25%"
-                  : step === "keywords"
-                    ? "50%"
-                    : step === "videos"
-                      ? "75%"
-                      : "100%",
+              width: `${((STEPS.indexOf(step) + 1) / STEPS.length) * 100}%`,
             }}
           />
         </div>
@@ -519,11 +555,6 @@ export function TasteOnboardingClient() {
             </select>
           </div>
 
-          <p className="text-xs text-[hsl(var(--muted-foreground))]">
-            Tip: you can import watch history later in Settings and subscribe to
-            channels from search/channel pages.
-          </p>
-
           <Button
             type="button"
             size="lg"
@@ -533,6 +564,49 @@ export function TasteOnboardingClient() {
           >
             {updateSettingsMutation.isPending ? "Saving…" : "Continue"}
           </Button>
+        </section>
+      ) : null}
+
+      {step === "import" ? (
+        <section className="space-y-6 rounded-2xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] p-6 shadow-sm">
+          <div className="space-y-1.5">
+            <h1 className="text-2xl font-extrabold tracking-tight">
+              Bring your YouTube with you
+            </h1>
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">
+              Import your subscriptions and watch history from Google Takeout,
+              and OwnTube starts out knowing what you like. A few clicks at
+              Google, then one file back here.
+            </p>
+          </div>
+
+          <TakeoutGuide
+            onChange={setTakeout}
+            onLater={() => setStep("keywords")}
+          />
+
+          <div className="space-y-2 border-t border-[hsl(var(--border))] pt-4">
+            <Button
+              type="button"
+              size="lg"
+              variant={importedAny ? "default" : "outline"}
+              className="w-full"
+              disabled={takeout.busy}
+              onClick={() => setStep("keywords")}
+            >
+              {takeout.busy
+                ? "Importing…"
+                : importedAny
+                  ? "Continue"
+                  : "Continue without importing"}
+            </Button>
+            {importedAny ? null : (
+              <p className="text-center text-xs text-[hsl(var(--muted-foreground))]">
+                Waiting for Google's email? Carry on. This guide stays in
+                Settings under <strong>Import from YouTube</strong>.
+              </p>
+            )}
+          </div>
         </section>
       ) : null}
 
@@ -616,6 +690,18 @@ export function TasteOnboardingClient() {
             {topicSuggestionsQuery.isPending ? (
               <p className="text-sm text-[hsl(var(--muted-foreground))]">
                 Reading your watch history…
+              </p>
+            ) : suggestionGroups.topics.length === 0 &&
+              topicData &&
+              topicData.coverage.lookedUp < topicData.coverage.watched ? (
+              <p className="flex items-center gap-2 text-sm">
+                <span
+                  className="size-3.5 shrink-0 rounded-full border-2 border-[hsl(var(--primary))] border-t-transparent motion-safe:animate-spin"
+                  aria-hidden
+                />
+                {importedVideos !== null
+                  ? `${new Intl.NumberFormat().format(importedVideos)} videos imported. Finding your topics; pick some below or continue meanwhile, more may appear later.`
+                  : "Finding topics in your watch history; pick some below or continue meanwhile, more may appear later."}
               </p>
             ) : (
               <SuggestionChips
@@ -882,15 +968,31 @@ export function TasteOnboardingClient() {
               You&apos;re all set
             </h1>
             <p className="text-sm text-[hsl(var(--muted-foreground))]">
-              Your taste profile has been saved. You can now import history to
-              improve recommendations faster and subscribe to channels you care
-              about.
+              {finishSummary(importedVideos, importedChannels)}
             </p>
           </div>
 
           <div className="grid gap-2 sm:grid-cols-2">
             <Button asChild type="button">
-              <Link href="/settings">Import history in Settings</Link>
+              {importedVideos !== null && importedChannels !== null ? (
+                <Link href="/subscriptions">See your subscriptions</Link>
+              ) : (
+                <Link
+                  href={
+                    importedChannels !== null
+                      ? "/import?want=history"
+                      : importedVideos !== null
+                        ? "/import?want=subscriptions"
+                        : "/import"
+                  }
+                >
+                  {importedChannels !== null
+                    ? "Import your watch history"
+                    : importedVideos !== null
+                      ? "Import your subscriptions"
+                      : "Import from YouTube"}
+                </Link>
+              )}
             </Button>
             <Button asChild type="button" variant="outline">
               <Link href={suggestedSearchHref}>Find channels to subscribe</Link>
