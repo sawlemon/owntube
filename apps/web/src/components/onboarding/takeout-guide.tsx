@@ -231,6 +231,7 @@ function SlotCard({
   unit,
   slot,
   saved,
+  added,
   existing,
   icon,
 }: {
@@ -239,6 +240,8 @@ function SlotCard({
   slot: Slot;
   /** Records the server confirmed, across every file so far. */
   saved: number;
+  /** Of those, how many were new to the account. */
+  added: number;
   /** What the account held before this visit (another import, or here). */
   existing: number;
   icon: ReactNode;
@@ -268,7 +271,7 @@ function SlotCard({
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold">
           {ok
-            ? `${nf.format(saved)} ${saved === 1 ? unit.replace(/s$/, "") : unit} saved`
+            ? `${nf.format(saved)} ${saved === 1 ? unit.replace(/s$/, "") : unit} imported`
             : label}
         </span>
         {slot.state === "error" ? (
@@ -289,7 +292,9 @@ function SlotCard({
               : null}
             {slot.state === "done"
               ? ok
-                ? `${label} · ${slot.name}`
+                ? added > 0
+                  ? `${nf.format(added)} new · ${slot.name}`
+                  : `Already in your account · ${slot.name}`
                 : "Not imported yet"
               : null}
           </span>
@@ -468,11 +473,17 @@ export function TakeoutGuide({
   });
   // Ids the server confirmed, per kind, across every file and attempt: a
   // later failure or a second file never erases what is already saved.
+  // Records the server couldn't date in this batch (HTML it can't read).
+  const undatedSeen = useRef(0);
   const savedIds = useRef<Record<TakeoutKind, Set<string>>>({
     subscriptions: new Set(),
     history: new Set(),
   });
   const [saved, setSaved] = useState<Record<TakeoutKind, number>>({
+    subscriptions: 0,
+    history: 0,
+  });
+  const [added, setAdded] = useState<Record<TakeoutKind, number>>({
     subscriptions: 0,
     history: 0,
   });
@@ -546,7 +557,10 @@ export function TakeoutGuide({
         if (res.imported > 0) {
           for (const id of p.chunkIds[i] ?? []) ids.add(id);
           setSaved((prev) => ({ ...prev, [p.kind]: ids.size }));
+          setAdded((prev) => ({ ...prev, [p.kind]: prev[p.kind] + res.added }));
         }
+        const undated = "undated" in res ? Number(res.undated) : 0;
+        if (undated > 0) undatedSeen.current += undated;
       } catch (e) {
         const why = e instanceof Error ? e.message : "the server refused it";
         setSlot(p.kind, {
@@ -581,6 +595,7 @@ export function TakeoutGuide({
   async function onFiles(files: File[]) {
     setBusy(true);
     setNotices([]);
+    undatedSeen.current = 0;
     const notes: string[] = [];
     let imported = false;
     // One file at a time: each is read, reduced and sent before the next is
@@ -619,6 +634,11 @@ export function TakeoutGuide({
           );
         }
       }
+    }
+    if (undatedSeen.current > 0) {
+      notes.push(
+        `${nf.format(undatedSeen.current)} entries had a date OwnTube couldn't read: they are in your history, but not counted as plays.`,
+      );
     }
     setNotices(notes);
     if (imported) {
@@ -731,6 +751,7 @@ export function TakeoutGuide({
                 unit="channels"
                 slot={slots.subscriptions}
                 saved={saved.subscriptions}
+                added={added.subscriptions}
                 existing={countsQuery.data?.channels ?? 0}
                 icon={PeopleIcon}
               />
@@ -739,6 +760,7 @@ export function TakeoutGuide({
                 unit="videos"
                 slot={slots.history}
                 saved={saved.history}
+                added={added.history}
                 existing={countsQuery.data?.videos ?? 0}
                 icon={ClockIcon}
               />
@@ -755,9 +777,11 @@ export function TakeoutGuide({
             ) : null}
             {anyDone && !busy ? (
               <output className="block rounded-xl border border-[hsl(var(--primary)_/_0.4)] bg-[hsl(var(--primary)_/_0.08)] px-3 py-2.5 text-sm font-medium motion-safe:animate-[ot-toast-in_0.3s_ease]">
-                {allDone
-                  ? "Your YouTube just moved in. Subscriptions fill your feed, and recommendations now learn from what you watched."
-                  : `Nice start. Your ${KIND_LABEL[missing]} ${missing === "history" ? "is" : "are"} still missing: add the ${missing === "history" ? "watch-history" : "subscriptions"} file or another Takeout .zip, now or later from Settings.`}
+                {allDone && added.history + added.subscriptions === 0
+                  ? "Everything in these files was already in your account: nothing was added twice."
+                  : allDone
+                    ? "Your YouTube just moved in. Subscriptions fill your feed, and recommendations now learn from what you watched."
+                    : `Nice start. Your ${KIND_LABEL[missing]} ${missing === "history" ? "is" : "are"} still missing: add the ${missing === "history" ? "watch-history" : "subscriptions"} file or another Takeout .zip, now or later from Settings.`}
               </output>
             ) : null}
             <p className="text-xs text-[hsl(var(--muted-foreground))]">

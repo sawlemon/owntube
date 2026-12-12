@@ -97,20 +97,64 @@ function stripHtml(text: string): string {
     .trim();
 }
 
-function parseTakeoutDate(raw: string): number | null {
+/** Offsets, in minutes, for the zone abbreviations Takeout writes. */
+const ZONE_OFFSETS: Record<string, number> = {
+  utc: 0,
+  gmt: 0,
+  wet: 0,
+  bst: 60,
+  west: 60,
+  cet: 60,
+  cest: 120,
+  eet: 120,
+  eest: 180,
+  msk: 180,
+  ist: 330,
+  sgt: 480,
+  hkt: 480,
+  jst: 540,
+  kst: 540,
+  aest: 600,
+  aedt: 660,
+  nzst: 720,
+  nzdt: 780,
+  est: -300,
+  edt: -240,
+  cst: -360,
+  cdt: -300,
+  mst: -420,
+  mdt: -360,
+  pst: -480,
+  pdt: -420,
+  brt: -180,
+};
+
+/**
+ * A Takeout HTML date ("Jan 1, 2026, 10:00:00 AM CET", "1 janv. 2026,
+ * 10:00:00 CET") in unix seconds, or null. Deterministic: the same text
+ * always gives the same time (an unknown zone reads as UTC), so a re-import
+ * finds the plays it already added.
+ */
+export function parseTakeoutDate(raw: string): number | null {
   const direct = Date.parse(raw);
   if (Number.isFinite(direct)) return Math.floor(direct / 1000);
 
   const normalized = raw
     .toLowerCase()
+    .replace(/[\u00a0\u202f]/g, " ")
     .replaceAll(",", " ")
     .replaceAll(".", " ")
     .replace(/\s+/g, " ")
     .trim();
-  const m = normalized.match(
-    /(\d{1,2})\s+([a-zéû]+)\s+(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/,
+  const dayFirst = normalized.match(
+    /(\d{1,2}) ([a-zéû]+) (\d{4}) (\d{1,2}):(\d{2})(?::(\d{2}))?(?: ?([ap]m))?(?: ([a-z]{2,5}))?/,
   );
+  const monthFirst = normalized.match(
+    /([a-zéû]+) (\d{1,2}) (\d{4}) (\d{1,2}):(\d{2})(?::(\d{2}))?(?: ?([ap]m))?(?: ([a-z]{2,5}))?/,
+  );
+  const m = dayFirst ?? monthFirst;
   if (!m) return null;
+  const [dayText, monthText] = dayFirst ? [m[1], m[2]] : [m[2], m[1]];
 
   const monthMap: Record<string, number> = {
     jan: 0,
@@ -156,15 +200,22 @@ function parseTakeoutDate(raw: string): number | null {
     december: 11,
   };
 
-  const day = Number.parseInt(m[1], 10);
-  const monthToken = m[2].normalize("NFD").replace(/\p{Diacritic}/gu, "");
-  const year = Number.parseInt(m[3], 10);
-  const hour = Number.parseInt(m[4], 10);
-  const minute = Number.parseInt(m[5], 10);
+  const day = Number.parseInt(dayText ?? "", 10);
+  const monthToken = (monthText ?? "")
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "");
+  const year = Number.parseInt(m[3] ?? "", 10);
+  let hour = Number.parseInt(m[4] ?? "", 10);
+  const minute = Number.parseInt(m[5] ?? "", 10);
   const second = Number.parseInt(m[6] ?? "0", 10);
+  const meridiem = m[7];
+  if (meridiem === "pm" && hour < 12) hour += 12;
+  if (meridiem === "am" && hour === 12) hour = 0;
   const month = monthMap[monthToken];
   if (month == null) return null;
-  return Math.floor(Date.UTC(year, month, day, hour, minute, second) / 1000);
+  const offset = ZONE_OFFSETS[m[8] ?? ""] ?? 0;
+  const utc = Date.UTC(year, month, day, hour, minute, second);
+  return Math.floor(utc / 1000) - offset * 60;
 }
 
 type TakeoutHtmlRow = {
@@ -417,7 +468,19 @@ export const takeoutRouter = router({
       // every rewatch, so keep each video's latest watch.
       const latest = latestWatchPerVideo(rows);
       let plays = 0;
+      let added = 0;
       ctx.db.transaction((tx) => {
+        const activeRows = () =>
+          tx
+            .select({ n: sql<number>`count(*)` })
+            .from(watchHistory)
+            .where(
+              and(
+                eq(watchHistory.userId, ctx.userId),
+                eq(watchHistory.isDeleted, 0),
+              ),
+            )
+            .get()?.n ?? 0;
         if (input.replaceExisting) {
           tx.delete(watchHistory)
             .where(eq(watchHistory.userId, ctx.userId))
@@ -433,6 +496,7 @@ export const takeoutRouter = router({
             .run();
         }
         // Every listed watch, rewatches included, for replay counts and gaps.
+        const before = activeRows();
         plays = importTakeoutPlays(
           tx,
           ctx.userId,
@@ -454,16 +518,25 @@ export const takeoutRouter = router({
             })
             .run();
         }
+        added = activeRows() - before;
       });
       clearRecommendationCachesForUser(ctx.userId);
 
-      return { imported: latest.length, plays };
+      // imported: videos in the file; added: of those, new to this account;
+      // undated: records whose date couldn't be read (no play was added).
+      return {
+        imported: latest.length,
+        added,
+        plays,
+        undated: undated.size,
+      };
     }),
   importSubscriptions: protectedProcedure
     .input(takeoutSubscriptionsInputSchema)
     .mutation(({ ctx, input }) => {
       const channelIds = parseSubscriptionChannelIds(input.payloadCsv);
       const subscribedAt = nowUnix();
+      let added = 0;
       ctx.db.transaction((tx) => {
         if (input.replaceExisting) {
           tx.delete(subscriptions)
@@ -471,7 +544,8 @@ export const takeoutRouter = router({
             .run();
         }
         for (const channelId of channelIds) {
-          tx.insert(subscriptions)
+          added += tx
+            .insert(subscriptions)
             .values({
               userId: ctx.userId,
               channelId,
@@ -480,10 +554,10 @@ export const takeoutRouter = router({
             .onConflictDoNothing({
               target: [subscriptions.userId, subscriptions.channelId],
             })
-            .run();
+            .run().changes;
         }
       });
       clearRecommendationCachesForUser(ctx.userId);
-      return { imported: channelIds.length };
+      return { imported: channelIds.length, added };
     }),
 });

@@ -3,7 +3,7 @@ import { extractTakeout } from "@/lib/takeout-files";
 import { playSessions, users, watchHistory } from "@/server/db/schema";
 import { appRouter } from "@/server/trpc/root";
 import { createTestDb } from "@/test/db";
-import { parseTakeoutTitle } from "./takeout";
+import { parseTakeoutDate, parseTakeoutTitle } from "./takeout";
 
 describe("parseTakeoutTitle", () => {
   it("drops Takeout's verb and keeps the title", () => {
@@ -18,6 +18,40 @@ describe("parseTakeoutTitle", () => {
       parseTakeoutTitle("Watched https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
     ).toBeNull();
     expect(parseTakeoutTitle(undefined)).toBeNull();
+  });
+});
+
+describe("parseTakeoutDate", () => {
+  const at = (iso: string) => Date.parse(iso) / 1000;
+  it("reads the English HTML format, with its zone and AM/PM", () => {
+    expect(parseTakeoutDate("Jan 1, 2026, 10:00:00 AM CET")).toBe(
+      at("2026-01-01T09:00:00Z"),
+    );
+    expect(parseTakeoutDate("Dec 3, 2025, 9:15:02\u202fPM IST")).toBe(
+      at("2025-12-03T15:45:02Z"),
+    );
+    expect(parseTakeoutDate("Mar 5, 2026, 12:30:00 AM UTC")).toBe(
+      at("2026-03-05T00:30:00Z"),
+    );
+  });
+
+  it("reads day-first exports", () => {
+    expect(parseTakeoutDate("1 janv. 2026, 10:00:00 CET")).toBe(
+      at("2026-01-01T09:00:00Z"),
+    );
+    expect(parseTakeoutDate("14 Feb 2026, 23:01:00 GMT")).toBe(
+      at("2026-02-14T23:01:00Z"),
+    );
+  });
+
+  it("reads an unknown zone the same way every time", () => {
+    const a = parseTakeoutDate("Jan 1, 2026, 10:00:00 AM XYZT");
+    expect(a).toBe(at("2026-01-01T10:00:00Z"));
+    expect(parseTakeoutDate("Jan 1, 2026, 10:00:00 AM XYZT")).toBe(a);
+  });
+
+  it("gives up on text that is not a date", () => {
+    expect(parseTakeoutDate("yesterday")).toBeNull();
   });
 });
 
@@ -122,6 +156,63 @@ describe("takeoutRouter", () => {
     expect(rows[0]?.videoId).toBe("dQw4w9WgXcQ");
     expect(rows[0]?.completed).toBe(1);
     expect(rows[0]?.durationWatched).toBeGreaterThan(0);
+    sqlite.close();
+  });
+
+  it("says what is new on a re-import of the same files", async () => {
+    const { db, sqlite } = createTestDb();
+    const ts = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "again@example.com",
+        passwordHash: "x",
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      .returning({ id: users.id })
+      .get();
+    const caller = appRouter.createCaller({ db, userId: user.id });
+    const html = `<div class="content-cell mdl-cell mdl-cell--6-col mdl-typography--body-1">Watched <a href="https://www.youtube.com/watch?v=jNQXAC9IVRw">Me at the zoo</a><br><a href="https://www.youtube.com/channel/UC4QobU6STFB0P71PMvOGN5A">jawed</a><br>Apr 23, 2005, 8:27:12 PM PDT<br></div>`;
+    const json = JSON.stringify([
+      {
+        header: "YouTube",
+        titleUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        time: "2026-01-01T10:00:00Z",
+      },
+    ]);
+    const csv =
+      "Channel Id,Channel Url,Channel Title\nUCuAXFkgsw1L7xaCfnd5JJOw,http://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw,x";
+    const run = async () => ({
+      html: await caller.takeout.importHistory({
+        payloadJson: html,
+        replaceExisting: false,
+      }),
+      json: await caller.takeout.importHistory({
+        payloadJson: json,
+        replaceExisting: false,
+      }),
+      subs: await caller.takeout.importSubscriptions({
+        payloadCsv: csv,
+        replaceExisting: false,
+      }),
+    });
+    const first = await run();
+    expect([first.html.added, first.json.added, first.subs.added]).toEqual([
+      1, 1, 1,
+    ]);
+    expect([first.html.plays, first.html.undated]).toEqual([1, 0]);
+    const again = await run();
+    expect([
+      again.html.imported,
+      again.json.imported,
+      again.subs.imported,
+    ]).toEqual([1, 1, 1]);
+    expect([again.html.added, again.json.added, again.subs.added]).toEqual([
+      0, 0, 0,
+    ]);
+    expect([again.html.plays, again.json.plays]).toEqual([0, 0]);
+    expect(db.select().from(playSessions).all()).toHaveLength(2);
     sqlite.close();
   });
 
