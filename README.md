@@ -26,6 +26,10 @@ It's a solo side-project. Code is meant to stay maintainable by one person, so t
 - YouTube keyboard keys (T theater, C captions, Shift+. / Shift+, speed, 0–9, Home/End, frame step) and Option+arrow chapter jumps, with chapters from YouTube's own list.
 - Playback: 1080p stays eligible in DASH, the most efficient codec at the chosen resolution (Best mode included), native audio at every speed, no silent video after switching tabs, and mute intent preserved on tab return.
 - Like/dislike on the action row; comments collapsed on phones.
+- **Up next** autoplays the first visible related video after the current one ends; it does not replace the watch queue.
+- If the browser blocks autoplay with sound, playback starts muted and shows an Unmute button. Video menus open above nearby cards without being clipped.
+- **SponsorBlock** has per-category actions and coloured timeline markers; a skip is retried if the player does not land at the target time.
+- Cold watch pages no longer wait for optional metadata before loading the video. Transient YouTube player bot checks are retried with a fresh session.
 
 **Shell**
 - Laid out as YouTube's at each width: the topbar spans the window; the full guide sits inline from 1313px (the menu folds it to a 72px rail of the bottom-bar destinations), the rail and an overlay drawer from 792px, the drawer alone below that; the watch page has neither and opens the drawer. The bottom tab bar is for phones only (below 640px), so iPad portrait gets the tablet layout.
@@ -34,8 +38,9 @@ It's a solo side-project. Code is meant to stay maintainable by one person, so t
 - Search results are rows, the thumbnail beside the title, from 640px; watch page spacing and title size as on YouTube.
 
 **Algorithm and import**
+- **Your watching** charts the full play log by date range, with tabs for viewing patterns, depth and timing. An optional AI-written summary and per-tab notes use aggregate statistics and top titles.
 - Keyword editor topic suggestions from watch history (YouTube tags, optionally distilled by an LLM through an OpenAI-compatible endpoint: `OWNTUBE_LLM_BASE_URL`, `OWNTUBE_LLM_MODEL`, `OWNTUBE_LLM_API_KEY`; only aggregated counts are sent), with channel credits and learned filler words dropped.
-- YouTube Takeout history import: one row per video, keeping titles and channel names.
+- **Google Takeout onboarding** follows Quick setup, with a step-by-step export guide also available at `/import` from Settings. Drop in the export ZIP or loose files; the browser extracts only watch-history and subscription records for import. The importer keeps video titles and channel names, records repeat watches and avoids duplicates on re-import. Progress reports count only records the server saved.
 - Large mutations are sent without `keepalive` (which caps request bodies at 64 KB).
 
 ## Features
