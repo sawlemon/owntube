@@ -6,6 +6,21 @@ It's a solo side-project. Code is meant to stay maintainable by one person, so t
 
 ![OwnTube — the customizable modular home, with color-coded blocks and per-block tag filters](docs/screenshots/home.png)
 
+## Our homelab fork
+
+The [`homelab` branch](https://github.com/sawlemon/owntube/tree/homelab) adds the changes we run on our self-hosted instance. These are fork features, not features of this `main` branch:
+
+- **Personalized Home:** Continue watching, fresh Recommended picks, optional rewatches and favourites, and Auto / Comfort / Explore modes that adjust discovery versus familiar videos.
+- **Watching insights:** a per-play log with CSV/JSON export and a Your watching page with date-range charts and optional AI-written summaries.
+- **YouTube-style web UI:** responsive navigation, search and watch layouts for phones, tablets and desktops; player controls and keyboard shortcuts; a pinned watch player on phones.
+- **Playback improvements:** related-video autoplay, a muted start with an Unmute button when the browser blocks sound, codec and audio fixes, and faster watch-page loading when optional metadata is slow.
+- **SponsorBlock:** per-category actions, coloured timeline markers and retries when a skip does not land.
+- **Takeout onboarding:** a step-by-step Google Takeout guide after setup and at `/import`; it accepts the export ZIP or loose files and imports watch history and subscriptions. Only the relevant records are sent to the server.
+- **Recommendations and keywords:** reloads retain strong picks while bringing in unseen videos, and the keyword editor suggests topics from watch history; optional LLM refinement sends aggregated tag counts through an OpenAI-compatible endpoint.
+- **Deployment:** a GitHub Actions workflow publishes the fork's web and gateway images to GHCR on pushes to `homelab`.
+
+See the [fork's full change list](https://github.com/sawlemon/owntube/blob/homelab/README.md#this-fork) for details.
+
 ## Features
 
 - **Customizable modular home** — reorderable blocks (subscriptions, recommended, explore, history, queue, saved, playlists) with per-block layout, size, tag filters, and color-coded headers
