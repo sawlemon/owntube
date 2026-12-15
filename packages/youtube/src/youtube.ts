@@ -1,4 +1,4 @@
-import { Innertube } from "youtubei.js";
+import { Innertube, Log } from "youtubei.js";
 import { withKidsAge } from "./browse/kids.ts";
 import { type ClientIdentity, VISIONOS, WEB } from "./clients.ts";
 import { refusesSession } from "./playability.ts";
@@ -42,6 +42,15 @@ const REUSE = {
  * doubles with each refusal after it, and a played answer ends it.
  */
 const WALL = { strikes: 3, firstMs: 60_000, maxMs: 15 * 60_000 };
+
+/**
+ * Keep youtubei.js to errors. Its parser warns, with the whole node dumped, on
+ * every renderer YouTube ships ahead of the library (ButtonView where it
+ * expects Button, …); the parsed results are unaffected.
+ */
+export function quietYouTubeJsLogs(): void {
+  Log.setLevel(Log.Level.ERROR);
+}
 
 /**
  * OwnTube's entry point to YouTube's player API. Requests go out on the pool's

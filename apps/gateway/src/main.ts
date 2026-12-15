@@ -6,7 +6,7 @@ import { KidsCatalog } from "@owntube/youtube/kids";
 import { MusicCatalog } from "@owntube/youtube/music";
 import { PoTokenMinter } from "@owntube/youtube/potoken";
 import { SessionPool } from "@owntube/youtube/session";
-import { YouTube } from "@owntube/youtube/youtube";
+import { quietYouTubeJsLogs, YouTube } from "@owntube/youtube/youtube";
 import { sqliteCacheStore } from "./api/store.ts";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
@@ -15,6 +15,7 @@ import { diskProgressiveStore } from "./media/progressive-store.ts";
 import { PlaybackSessions } from "./media/sessions.ts";
 
 const config = loadConfig();
+quietYouTubeJsLogs();
 const egress = createEgress({
   ...(config.proxyUrl ? { proxyUrl: config.proxyUrl } : {}),
 });
