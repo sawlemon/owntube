@@ -106,21 +106,45 @@ export function imageRoutes(options: ImageOptions): Hono {
   return app;
 }
 
-/** Removes the least recently fetched images until the cache is under `maxBytes`. */
+/**
+ * A cache over its limit is pruned to this share of it, so the next prunes
+ * find it under the limit and skip the verify below. Trimmed only to the
+ * limit, it crosses it again within the hour.
+ */
+const PRUNE_TO = 0.8;
+/** Content left by refreshed and removed images is collected at least this often. */
+const VERIFY_EVERY_MS = 24 * 3600_000;
+
+/**
+ * Once the cache is over `maxBytes`, removes the least recently fetched images
+ * until it is under `PRUNE_TO` of it.
+ */
 export async function pruneImages(
   cacheDir: string,
   maxBytes = 1024 * 1024 * 1024,
+  now = Date.now(),
 ): Promise<number> {
   const entries = Object.values(await cacache.ls(cacheDir));
   let total = entries.reduce((sum, e) => sum + e.size, 0);
   let removed = 0;
-  for (const entry of entries.sort((a, b) => a.time - b.time)) {
-    if (total <= maxBytes) break;
-    await cacache.rm.entry(cacheDir, entry.key);
-    total -= entry.size;
-    removed++;
+  if (total > maxBytes) {
+    for (const entry of entries.sort((a, b) => a.time - b.time)) {
+      if (total <= maxBytes * PRUNE_TO) break;
+      await cacache.rm.entry(cacheDir, entry.key);
+      total -= entry.size;
+      removed++;
+    }
   }
-  // Removing index entries leaves their content; verify collects it.
-  await cacache.verify(cacheDir);
+  // Removing index entries leaves their content; verify collects it. It reads
+  // and hashes every file in the cache, so it runs after removals and daily,
+  // not every hour.
+  const lastVerified = await cacache.verify.lastRun(cacheDir).catch(() => null);
+  if (
+    removed > 0 ||
+    !lastVerified ||
+    now - lastVerified.getTime() >= VERIFY_EVERY_MS
+  ) {
+    await cacache.verify(cacheDir);
+  }
   return removed;
 }

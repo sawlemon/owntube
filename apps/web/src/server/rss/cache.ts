@@ -43,7 +43,11 @@ const rssEntrySchema = z.object({
   viewCount: z.number().optional(),
 });
 
-const rssPayloadSchema = z.object({ entries: z.array(rssEntrySchema) });
+const rssPayloadSchema = z.object({
+  entries: z.array(rssEntrySchema),
+  /** True when youtube.com answered 404 (deleted or terminated channel). */
+  gone: z.boolean().optional(),
+});
 
 const longFormPayloadSchema = z.object({
   ids: z.array(z.string()),
@@ -71,6 +75,12 @@ const RSS_PUSHED_FRESH_SEC = Number(
  * to this age.
  */
 const LONG_FORM_MAX_AGE_SEC = 24 * 3600;
+/**
+ * Freshness of a channel whose feed answered 404: deleted and terminated
+ * channels stay that way, so they are asked again a few times a day rather
+ * than on every read and warm cycle.
+ */
+const RSS_GONE_FRESH_SEC = 6 * 3600;
 /** Rows live long enough for the longest freshness above; reads decide. */
 const RSS_ROW_TTL_SEC = Math.max(RSS_PUSHED_FRESH_SEC, LONG_FORM_MAX_AGE_SEC);
 
@@ -90,9 +100,10 @@ type CacheRow = NonNullable<ReturnType<typeof readFreshCacheRow>>;
 function readFreshRssRow(db: AppDb, channelId: string): CacheRow | undefined {
   const row = readFreshCacheRow(db, rssCacheKey(channelId));
   if (!row) return undefined;
-  return nowSec() - row.fetchedAt < rssFreshSec(db, channelId)
-    ? row
-    : undefined;
+  const freshSec = isGoneRssRow(row.payloadJson)
+    ? RSS_GONE_FRESH_SEC
+    : rssFreshSec(db, channelId);
+  return nowSec() - row.fetchedAt < freshSec ? row : undefined;
 }
 
 /**
@@ -165,10 +176,13 @@ function decodeXmlEntities(input: string): string {
     .replace(/&#39;/g, "'");
 }
 
-/** Live fetch+parse of a channel's uploads RSS. Returns null on any failure so a stale row survives. */
+/**
+ * Live fetch+parse of a channel's uploads RSS. Returns "gone" on a 404 and
+ * null on any other failure so a stale row survives.
+ */
 async function fetchChannelRssLive(
   channelId: string,
-): Promise<RssEntry[] | null> {
+): Promise<RssEntry[] | "gone" | null> {
   try {
     const url = new URL("https://www.youtube.com/feeds/videos.xml");
     url.searchParams.set("channel_id", channelId);
@@ -176,6 +190,7 @@ async function fetchChannelRssLive(
       signal: AbortSignal.timeout(8000),
       cache: "no-store",
     });
+    if (resp.status === 404) return "gone";
     if (!resp.ok) return null;
     const xml = await resp.text();
     const entries = [...xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)];
@@ -317,6 +332,11 @@ function parseRssRow(payloadJson: string): RssEntry[] | null {
   return parsed.success ? parsed.data.entries : null;
 }
 
+function isGoneRssRow(payloadJson: string): boolean {
+  const parsed = rssPayloadSchema.safeParse(JSON.parse(payloadJson));
+  return parsed.success && parsed.data.gone === true;
+}
+
 /**
  * Force a live refresh of a channel's uploads RSS into the cache. Returns the
  * fresh entries; keeps (and returns) the previous row on fetch failure so
@@ -333,16 +353,25 @@ export async function refreshChannelRss(
   if (inFlight) return inFlight;
   const task = (async () => {
     const live = await fetchChannelRssLive(channelId);
-    if (live !== null) {
+    if (Array.isArray(live)) {
       const entries = mergeWebSubPushes(db, channelId, live, true);
       writeCache(db, key, "youtube", { entries }, "rss", {
         ttlSec: RSS_ROW_TTL_SEC,
       });
       return entries;
     }
-    logger.warn("rss_cache.refresh_failed", { channelId });
     const row = readLatestCacheRow(db, key);
     const stale = (row && parseRssRow(row.payloadJson)) ?? [];
+    if (live === "gone") {
+      // Keep what we had, but count the row fresh for RSS_GONE_FRESH_SEC.
+      logger.info("rss_cache.channel_gone", { channelId });
+      const entries = mergeWebSubPushes(db, channelId, stale, false);
+      writeCache(db, key, "youtube", { entries, gone: true }, "rss", {
+        ttlSec: RSS_ROW_TTL_SEC,
+      });
+      return entries;
+    }
+    logger.warn("rss_cache.refresh_failed", { channelId });
     const entries = mergeWebSubPushes(db, channelId, stale, false);
     // Keep the stale row's age (so it still revalidates) unless a push changed it.
     if (entries !== stale) {

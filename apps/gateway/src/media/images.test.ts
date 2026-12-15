@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import cacache from "cacache";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { imageRoutes, pruneImages } from "./images.ts";
 
@@ -109,13 +110,35 @@ describe("imageRoutes", () => {
 });
 
 describe("pruneImages", () => {
-  it("removes the oldest images until the cache fits", async () => {
+  async function fill(names: string[]) {
     const { fetch } = upstream();
     const app = imageRoutes({ cacheDir: dir, fetch });
-    for (const name of ["a", "b", "c"]) {
+    for (const name of names) {
       await app.request(`/media/img/yti/vi/${name}/hqdefault.jpg`);
       await new Promise((r) => setTimeout(r, 5));
     }
-    expect(await pruneImages(dir, 6)).toBe(1);
+  }
+
+  it("removes the oldest images until the cache is well under its limit", async () => {
+    await fill(["a", "b", "c", "d"]); // 3 bytes each
+    // 12 bytes over a limit of 10: down to 8 (80% of it), not just to 10.
+    expect(await pruneImages(dir, 10)).toBe(2);
+    expect(Object.keys(await cacache.ls(dir))).toHaveLength(2);
+  });
+
+  it("verifies only after removals or once a day", async () => {
+    await fill(["a"]);
+    const now = Date.now();
+    await pruneImages(dir, 10, now); // never verified: verifies
+    const first = (await cacache.verify.lastRun(dir)).getTime();
+
+    await pruneImages(dir, 10, now + 3600_000);
+    expect((await cacache.verify.lastRun(dir)).getTime()).toBe(first);
+
+    await new Promise((r) => setTimeout(r, 5));
+    await pruneImages(dir, 10, first + 24 * 3600_000);
+    expect((await cacache.verify.lastRun(dir)).getTime()).toBeGreaterThan(
+      first,
+    );
   });
 });

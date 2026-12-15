@@ -118,6 +118,31 @@ describe("rss cache", () => {
     sqlite.close();
   });
 
+  it("caches a 404 (deleted channel) for hours instead of refetching each read", async () => {
+    const { db, sqlite } = createTestDb();
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    await refreshChannelRss(db, CHANNEL);
+    clearRssInFlight();
+
+    const fetchFn = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchFn);
+    const entries = await refreshChannelRss(db, CHANNEL);
+    expect(entries[0]?.videoId).toBe("vid00000001"); // previous row kept
+    clearRssInFlight();
+
+    // An hour on, a polled feed would be stale; a gone one is not.
+    const anHourAgo = Math.floor(Date.now() / 1000) - 3600;
+    db.update(videoCache).set({ fetchedAt: anHourAgo }).run();
+    expect(isChannelRssFresh(db, CHANNEL)).toBe(true);
+    await getChannelRssEntries(db, CHANNEL);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    const sevenHoursAgo = anHourAgo - 6 * 3600;
+    db.update(videoCache).set({ fetchedAt: sevenHoursAgo }).run();
+    expect(isChannelRssFresh(db, CHANNEL)).toBe(false); // asked again later
+    sqlite.close();
+  });
+
   it("caches an absent long-form window instead of refetching each read", async () => {
     const { db, sqlite } = createTestDb();
     const fetchFn = stubFetchXml(['<?xml version="1.0"?><feed></feed>']);
