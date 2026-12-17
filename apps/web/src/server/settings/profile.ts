@@ -21,6 +21,7 @@ import {
 import {
   DEFAULT_QUICK_ACTIONS,
   LEGACY_DEFAULT_QUICK_ACTIONS_LIST,
+  migrateQuickActions,
   QUICK_ACTION_VALUES,
 } from "@/lib/quick-actions";
 import { DEFAULT_SIDEBAR_NAV } from "@/lib/sidebar-nav";
@@ -38,13 +39,11 @@ export const visualThemeSchema = z.enum(["default", "terminal"]);
 
 const tasteKeywordSchema = z.string().trim().min(1).max(80);
 
-const swipeActionSchema = z.enum([
-  "none",
-  "queue",
-  "saved",
-  "ignore",
-  "watched",
-]);
+// "saved" was a swipe target before the saved inbox was removed; it reads as none.
+const swipeActionSchema = z.preprocess(
+  (value) => (value === "saved" ? "none" : value),
+  z.enum(["none", "queue", "ignore", "watched"]),
+);
 
 /**
  * One action per swipe direction. Older profiles stored four slots
@@ -236,7 +235,7 @@ export const appSettingsSchema = z.object({
         (legacy) => legacy.join(",") === value.join(","),
       )
         ? DEFAULT_QUICK_ACTIONS
-        : value,
+        : migrateQuickActions(value),
     z.array(quickActionSchema).max(4).default(DEFAULT_QUICK_ACTIONS),
   ),
   /**
@@ -249,29 +248,38 @@ export const appSettingsSchema = z.object({
     .max(CHANNEL_TAG_MAX_LEN)
     .default(DEFAULT_FAVORITE_TAG),
   /** Ordered blocks of the modular home page. */
-  homeBlocks: z
-    .array(
-      z.preprocess(
-        migrateHomeBlockLayout,
-        z.object({
-          id: z.string().min(1).max(64),
-          type: z.enum(HOME_BLOCK_TYPES),
-          playlistId: z.number().int().positive().optional(),
-          /** A YouTube playlist instead of a local one (type "playlist"). */
-          ytPlaylistId: z.string().regex(YT_PLAYLIST_ID).optional(),
-          /** Heading override (tag and playlist blocks). */
-          title: z.string().trim().max(60).optional(),
-          limit: z.number().int().min(1).max(24).default(8),
-          rows: z.number().int().min(1).max(8).default(2),
-          layout: z.enum(HOME_BLOCK_LAYOUTS).default("cards"),
-          size: z.enum(["xs", "sm", "md", "lg", "xl"]).default("md"),
-          /** Section-option values for this block (independent of the page's). */
-          options: z.record(z.string(), z.boolean()).optional(),
-        }),
-      ),
-    )
-    .max(16)
-    .default(DEFAULT_HOME_BLOCKS),
+  homeBlocks: z.preprocess(
+    // The Saved block went with the saved inbox (its videos are in a playlist).
+    (value) =>
+      Array.isArray(value)
+        ? value.filter(
+            (b) => !(b && typeof b === "object" && b.type === "saved"),
+          )
+        : value,
+    z
+      .array(
+        z.preprocess(
+          migrateHomeBlockLayout,
+          z.object({
+            id: z.string().min(1).max(64),
+            type: z.enum(HOME_BLOCK_TYPES),
+            playlistId: z.number().int().positive().optional(),
+            /** A YouTube playlist instead of a local one (type "playlist"). */
+            ytPlaylistId: z.string().regex(YT_PLAYLIST_ID).optional(),
+            /** Heading override (tag and playlist blocks). */
+            title: z.string().trim().max(60).optional(),
+            limit: z.number().int().min(1).max(24).default(8),
+            rows: z.number().int().min(1).max(8).default(2),
+            layout: z.enum(HOME_BLOCK_LAYOUTS).default("cards"),
+            size: z.enum(["xs", "sm", "md", "lg", "xl"]).default("md"),
+            /** Section-option values for this block (independent of the page's). */
+            options: z.record(z.string(), z.boolean()).optional(),
+          }),
+        ),
+      )
+      .max(16)
+      .default(DEFAULT_HOME_BLOCKS),
+  ),
   /**
    * Ordered nav keys shown as tabs in the mobile bottom bar (1–5). Everything
    * else lives under the Account button. Stored as plain strings — the renderer
@@ -310,7 +318,6 @@ export const appSettingsSchema = z.object({
     .object({
       history: sectionPagePrefsSchema,
       queue: sectionPagePrefsSchema,
-      saved: sectionPagePrefsSchema,
       /** Subscriptions (all tabs). Defaults in, for profiles saved before it. */
       subscriptions: feedPagePrefsSchema,
       favorites: feedPagePrefsSchema,
@@ -322,7 +329,6 @@ export const appSettingsSchema = z.object({
     .default({
       history: DEFAULT_SECTION_PAGE_PREFS,
       queue: DEFAULT_SECTION_PAGE_PREFS,
-      saved: DEFAULT_SECTION_PAGE_PREFS,
       subscriptions: DEFAULT_FEED_PAGE_PREFS,
       favorites: DEFAULT_FEED_PAGE_PREFS,
       tags: DEFAULT_FEED_PAGE_PREFS,
@@ -380,7 +386,6 @@ const defaultSettings: AppSettings = {
   sectionPrefs: {
     history: DEFAULT_SECTION_PAGE_PREFS,
     queue: DEFAULT_SECTION_PAGE_PREFS,
-    saved: DEFAULT_SECTION_PAGE_PREFS,
     subscriptions: DEFAULT_FEED_PAGE_PREFS,
     favorites: DEFAULT_FEED_PAGE_PREFS,
     tags: DEFAULT_FEED_PAGE_PREFS,

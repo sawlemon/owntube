@@ -103,7 +103,6 @@ export default async function DashboardPage() {
             ["Watch time", fmtDuration(stats.totalWatchSeconds)],
             ["Last 90 days", stats.historyLast90d.toLocaleString()],
             ["Likes", stats.likes.toLocaleString()],
-            ["Saved", stats.saved.toLocaleString()],
             ["Dislikes", stats.dislikes.toLocaleString()],
           ] as const
         ).map(([label, value]) => (

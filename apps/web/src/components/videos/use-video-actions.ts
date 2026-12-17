@@ -43,7 +43,7 @@ export type UseVideoActionsArgs = {
 /**
  * The single hook behind every video action surface — cards, rows, menus,
  * sheets, swipe gestures, shorts rail, and the watch page. Server state comes
- * from the shared membership context (saved/queued/playlists, one query per
+ * from the shared membership context (queued/playlists, one query per
  * page) plus an optional per-video interactions query; every mutation applies
  * optimistically and reports through the global action toast with Undo where
  * an inverse exists.
@@ -66,7 +66,6 @@ export function useVideoActions({
   const watchProgress = useWatchProgress(videoId);
 
   // Optimistic overrides so a click reflects instantly before queries settle.
-  const [savedOverride, setSavedOverride] = useState<boolean | null>(null);
   const [queuedOverride, setQueuedOverride] = useState<boolean | null>(null);
   const [watchedOverride, setWatchedOverride] = useState<boolean | null>(null);
   const watched = watchedOverride ?? watchProgress?.completed ?? false;
@@ -86,8 +85,32 @@ export function useVideoActions({
     enabled: loadPlaylists,
   });
 
+  // Checkbox ticks show at once; cleared when the membership refetch lands.
+  const [playlistOverrides, setPlaylistOverrides] = useState<
+    ReadonlyMap<number, boolean>
+  >(new Map());
+  const playlistIds: ReadonlySet<number> = (() => {
+    if (playlistOverrides.size === 0) return membership.playlistIds;
+    const ids = new Set(membership.playlistIds);
+    for (const [id, isIn] of playlistOverrides) {
+      if (isIn) ids.add(id);
+      else ids.delete(id);
+    }
+    return ids;
+  })();
+  const setPlaylistOverride = useCallback(
+    (playlistId: number, isIn: boolean | null) =>
+      setPlaylistOverrides((prev) => {
+        const next = new Map(prev);
+        if (isIn === null) next.delete(playlistId);
+        else next.set(playlistId, isIn);
+        return next;
+      }),
+    [],
+  );
+
   const state: VideoActionState = {
-    saved: savedOverride ?? membership.saved,
+    inPlaylist: playlistIds.size > 0,
     queued: queuedOverride ?? membership.queued,
     liked: likedOverride ?? interactionState.data?.like ?? false,
     disliked: dislikedOverride ?? interactionState.data?.dislike ?? false,
@@ -104,19 +127,7 @@ export function useVideoActions({
     onSettled: () => {
       setLikedOverride(null);
       setDislikedOverride(null);
-      return Promise.all([
-        utils.interactions.state.invalidate({ videoId }),
-        utils.interactions.savedIds.invalidate(),
-      ]);
-    },
-  });
-  const saveMutation = trpc.interactions.set.useMutation({
-    onSettled: () => {
-      setSavedOverride(null);
-      return Promise.all([
-        utils.interactions.savedIds.invalidate(),
-        utils.interactions.state.invalidate({ videoId }),
-      ]);
+      return utils.interactions.state.invalidate({ videoId });
     },
   });
   const queueAdd = trpc.queue.add.useMutation({
@@ -226,29 +237,28 @@ export function useVideoActions({
         ]),
     });
   const addToPlaylist = trpc.playlists.addItem.useMutation({
-    onSuccess: () =>
+    onSettled: (_d, _e, vars) =>
       Promise.all([
         utils.playlists.list.invalidate(),
         utils.playlists.membership.invalidate(),
-      ]),
+      ]).finally(() => setPlaylistOverride(vars.playlistId, null)),
   });
   const removeFromPlaylist = trpc.playlists.removeItem.useMutation({
-    onSuccess: () =>
+    onSettled: (_d, _e, vars) =>
       Promise.all([
         utils.playlists.list.invalidate(),
         utils.playlists.membership.invalidate(),
-      ]),
+      ]).finally(() => setPlaylistOverride(vars.playlistId, null)),
   });
   const createPlaylist = trpc.playlists.create.useMutation({
     onSuccess: () => utils.playlists.list.invalidate(),
   });
 
+  // Playlist toggles are optimistic and per-row, so they never lock the controls.
   const pending =
     setInteraction.isPending ||
     markWatchedMutation.isPending ||
     blockChannelMutation.isPending ||
-    addToPlaylist.isPending ||
-    removeFromPlaylist.isPending ||
     createPlaylist.isPending;
 
   /* ------------------------------- helpers ------------------------------- */
@@ -336,37 +346,6 @@ export function useVideoActions({
   );
   const toggleQueueRef = useRef(toggleQueue);
   toggleQueueRef.current = toggleQueue;
-
-  const toggleSave = useCallback(
-    (next?: boolean) => {
-      const target = next ?? !(savedOverride ?? membership.saved);
-      setSavedOverride(target);
-      void runAuthed(async () => {
-        await saveMutation.mutateAsync({
-          videoId,
-          channelId,
-          type: "save",
-          active: target,
-          title,
-        });
-      });
-      showToast(target ? "Saved" : "Removed from saved", {
-        undo: () => toggleSaveRef.current(!target),
-      });
-    },
-    [
-      savedOverride,
-      membership.saved,
-      saveMutation,
-      runAuthed,
-      videoId,
-      channelId,
-      title,
-      showToast,
-    ],
-  );
-  const toggleSaveRef = useRef(toggleSave);
-  toggleSaveRef.current = toggleSave;
 
   const toggleLike = useCallback(async () => {
     const next = !state.liked;
@@ -547,19 +526,26 @@ export function useVideoActions({
 
   const togglePlaylist = useCallback(
     async (playlistId: number, playlistName: string) => {
-      const isIn = membership.playlistIds.has(playlistId);
-      await runAuthed(async () => {
-        if (isIn) {
-          await removeFromPlaylist.mutateAsync({ playlistId, videoId });
-          showToast(`Removed from "${playlistName}"`);
-        } else {
-          await addToPlaylist.mutateAsync({ playlistId, videoId, channelId });
-          showToast(`Added to "${playlistName}"`);
-        }
-      });
+      const isIn = playlistIds.has(playlistId);
+      setPlaylistOverride(playlistId, !isIn);
+      try {
+        await runAuthed(async () => {
+          if (isIn) {
+            await removeFromPlaylist.mutateAsync({ playlistId, videoId });
+            showToast(`Removed from "${playlistName}"`);
+          } else {
+            await addToPlaylist.mutateAsync({ playlistId, videoId, channelId });
+            showToast(`Saved to "${playlistName}"`);
+          }
+        });
+      } catch {
+        setPlaylistOverride(playlistId, null);
+        showToast(`Couldn't update "${playlistName}"`);
+      }
     },
     [
-      membership.playlistIds,
+      playlistIds,
+      setPlaylistOverride,
       runAuthed,
       removeFromPlaylist,
       addToPlaylist,
@@ -580,7 +566,7 @@ export function useVideoActions({
           videoId,
           channelId,
         });
-        showToast(`Added to "${trimmed}"`);
+        showToast(`Saved to "${trimmed}"`);
       });
     },
     [runAuthed, createPlaylist, addToPlaylist, videoId, channelId, showToast],
@@ -592,8 +578,6 @@ export function useVideoActions({
       switch (id) {
         case "queue":
           return toggleQueue();
-        case "save":
-          return toggleSave();
         case "like":
           return void toggleLike();
         case "dislike":
@@ -608,7 +592,6 @@ export function useVideoActions({
     },
     [
       toggleQueue,
-      toggleSave,
       toggleLike,
       toggleDislike,
       markWatched,
@@ -626,10 +609,9 @@ export function useVideoActions({
     state,
     pending,
     playlists,
-    playlistIds: membership.playlistIds,
+    playlistIds,
     playlistName: membership.playlistName,
     toggleQueue,
-    toggleSave,
     toggleLike,
     toggleDislike,
     markWatched,
