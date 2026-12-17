@@ -282,6 +282,43 @@ export function PlaylistPicker({
  * action registry, trimmed per `surface`; "Add to playlist" navigates within
  * the surface (view swap / page push), never a second overlay.
  */
+type PopoverPosition = {
+  left: number;
+  top?: number;
+  bottom?: number;
+  maxHeight: number;
+};
+
+const POPOVER_WIDTH = 240; // w-60
+const POPOVER_GAP = 4;
+const VIEWPORT_MARGIN = 8;
+/** Below the button unless less room than this there and more above. */
+const POPOVER_MIN_BELOW = 320;
+
+/**
+ * Where the popover goes for a button at `rect`: right edges aligned, kept
+ * on screen, below the button or above it when there's more room there.
+ */
+export function popoverPosition(
+  rect: Pick<DOMRect, "top" | "bottom" | "right">,
+  viewport = { width: window.innerWidth, height: window.innerHeight },
+): PopoverPosition {
+  const left = Math.min(
+    Math.max(VIEWPORT_MARGIN, rect.right - POPOVER_WIDTH),
+    viewport.width - POPOVER_WIDTH - VIEWPORT_MARGIN,
+  );
+  const below = viewport.height - rect.bottom - POPOVER_GAP - VIEWPORT_MARGIN;
+  const above = rect.top - POPOVER_GAP - VIEWPORT_MARGIN;
+  if (below >= POPOVER_MIN_BELOW || below >= above) {
+    return { left, top: rect.bottom + POPOVER_GAP, maxHeight: below };
+  }
+  return {
+    left,
+    bottom: viewport.height - rect.top + POPOVER_GAP,
+    maxHeight: above,
+  };
+}
+
 export function VideoActionsMenu({
   videoId,
   title,
@@ -298,6 +335,7 @@ export function VideoActionsMenu({
 }: VideoActionsMenuProps) {
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<MenuView>("main");
   const asSheet = useSheetPresentation();
@@ -330,7 +368,6 @@ export function VideoActionsMenu({
   // place it lived inside the card, so a watched card's opacity (a stacking
   // context) trapped it under the next card's thumbnail and faded it, and any
   // overflow-clipping row or shelf could cut it off.
-  const menuRef = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{
     top?: number;
     bottom?: number;
@@ -381,13 +418,11 @@ export function VideoActionsMenu({
   // as their toolbars collapse, which would otherwise close it as it opened.
   useEffect(() => {
     if (!open || asSheet) return;
+    const inside = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (rootRef.current?.contains(target) || menuRef.current?.contains(target));
     const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (
-        !rootRef.current?.contains(target) &&
-        !menuRef.current?.contains(target)
-      )
-        close();
+      if (!inside(e.target)) close();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();

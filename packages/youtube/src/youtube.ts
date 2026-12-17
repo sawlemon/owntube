@@ -125,7 +125,8 @@ export class YouTube {
    * live one for 30 s), a refusal of the video for 90 s, while its session is
    * still in use; `fresh` (new stream URLs) and `reloadToken` always ask.
    * While YouTube keeps refusing OwnTube itself, asking pauses (`WALL`) and
-   * the last refusal is the answer.
+   * the last refusal is the answer. A refusal of the session is asked again
+   * once, on a new session, before it counts (see `#ask`).
    */
   async playable(
     videoId: string,
@@ -142,10 +143,7 @@ export class YouTube {
     }
     const entry: Answer = {
       at: this.#now(),
-      answer: this.#askWithFreshSession(
-        videoId,
-        reloadToken ? { reloadToken } : {},
-      ),
+      answer: this.#ask(videoId, reloadToken ? { reloadToken } : {}),
     };
     this.#answers.set(videoId, entry);
     this.#sweepAnswers();
@@ -160,21 +158,26 @@ export class YouTube {
   }
 
   /**
-   * A session refusal is not a verdict on the video. Retire that identity and
-   * retry once now, instead of making the viewer retry the watch page until the
-   * pool accumulates enough unrelated strikes to rotate it.
+   * `#askOnce`, and once more on a new session when YouTube refused the
+   * session rather than the video (a bot check, "try again later"). A fresh
+   * visitor usually gets through at once; waiting for the pool's strikes
+   * failed the next viewers too (2026-12-03: three refused watch pages in
+   * 40 s, then the pause, before playback came back).
    */
-  async #askWithFreshSession(
+  async #ask(
     videoId: string,
     options: { reloadToken?: string },
   ): Promise<Playable> {
-    const first = await this.#ask(videoId, options);
-    if (!refusesSession(first.unplayable)) return first;
-    this.#pool.retire(first.session);
-    return this.#ask(videoId, options);
+    const answer = await this.#askOnce(videoId, options);
+    if (!refusesSession(answer.unplayable)) return answer;
+    this.#log(
+      `youtube refused session for ${videoId} (${answer.unplayable?.reason}); asking again on a new session`,
+    );
+    this.#pool.retire(answer.session);
+    return this.#askOnce(videoId, options);
   }
 
-  async #ask(
+  async #askOnce(
     videoId: string,
     options: { reloadToken?: string },
   ): Promise<Playable> {

@@ -2,8 +2,12 @@
 
 import type Hls from "hls.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { registerStatsSource } from "@/components/player/player-stats";
+import {
+  recordPlayerError,
+  registerStatsSource,
+} from "@/components/player/player-stats";
 import { languageFirstAudioMenuLabel } from "@/lib/audio-track-label";
+import { autoplayWithMutedFallback } from "@/lib/autoplay-muted";
 import { hlsVodConfig } from "@/lib/hls-config";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import { prefersNativeHls } from "@/lib/native-hls";
@@ -150,7 +154,7 @@ export function useHlsVodPlayback(
       // it from 0 (the "finished video replays itself" bug — canplay refires
       // around the ended transition and re-triggered this retry).
       if (v.ended) return;
-      if (v.paused) void v.play().catch(() => {});
+      if (v.paused) void autoplayWithMutedFallback(v);
     };
     play();
     v.addEventListener("playing", markStarted);
@@ -184,7 +188,7 @@ export function useHlsVodPlayback(
           /* not seekable yet */
         }
       }
-      if (autoPlayRef.current) void video.play().catch(() => {});
+      if (autoPlayRef.current) void autoplayWithMutedFallback(video);
     };
 
     // Native on iPhone and iPad (also in desktop mode), hls.js elsewhere; see
@@ -289,20 +293,89 @@ export function useHlsVodPlayback(
     let cancelled = false;
     let hls: Hls | null = null;
     let unregisterStats = () => {};
+    // This hook is the one place that reports a failed source (the block's
+    // <video> has no onError of its own): two reporters for one failure
+    // spent two page-reload recoveries on it, or skipped two shorts.
+    let elementErrorTimer: number | undefined;
+    const clearElementErrorTimer = () => {
+      if (elementErrorTimer !== undefined) {
+        window.clearTimeout(elementErrorTimer);
+        elementErrorTimer = undefined;
+      }
+    };
+    // One failure, one report: after hls.js (or the element timer) gave up,
+    // a late element `error` must not report it again.
+    let fatalReported = false;
+    const reportFatal = () => {
+      if (fatalReported) return;
+      fatalReported = true;
+      clearElementErrorTimer();
+      onFatalErrorRef.current?.();
+    };
+    let onElementError = () => reportFatal();
     void (async () => {
       const { default: HlsCtor } = await import("hls.js");
       if (cancelled || !videoRef.current) return;
       if (!HlsCtor.isSupported()) {
+        video.addEventListener("error", onElementError);
         video.src = src;
         video.addEventListener("loadedmetadata", applyStartAndPlay, {
           once: true,
         });
         return;
       }
+      // Taking over from dash.js (the DASH fallback) means this element may
+      // still hold dash.js's source and the decode error that made it give
+      // up. Start hls.js from an empty element, not on top of that state.
+      if (video.error || video.getAttribute("src") || video.currentSrc) {
+        video.removeAttribute("src");
+        video.load();
+      }
       hls = new HlsCtor(hlsVodConfig(startBandwidthRef.current));
       hlsRef.current = hls;
+      // A fatal media error (Safari: MEDIA_ERR_DECODE) gets hls.js's own
+      // recovery first: `recoverMediaError` builds a new MediaSource on this
+      // element and reloads from the current position; a second one also
+      // swaps the audio codec, as hls.js recommends. Only a third, or any
+      // fatal network/other error, gives up.
+      let mediaRecoveries = 0;
+      // A decode error also fires the element's `error` event. hls.js notices
+      // it on its next append and reports a fatal media error, which the
+      // recovery below handles. Reporting the element error at once reloaded
+      // the page under that recovery, so give hls.js a moment, and give up
+      // only if it stays silent (nothing left to append near the end).
+      onElementError = () => {
+        if (fatalReported) return;
+        clearElementErrorTimer();
+        elementErrorTimer = window.setTimeout(() => {
+          elementErrorTimer = undefined;
+          // A recovery attaches a fresh MediaSource, which clears the error.
+          if (!video.error || fatalReported) return;
+          recordPlayerError(video, "media error, hls.js silent (fatal)");
+          reportFatal();
+        }, 3_000);
+      };
+      video.addEventListener("error", onElementError);
       hls.on(HlsCtor.Events.ERROR, (_e, data) => {
-        if (data.fatal) onFatalErrorRef.current?.();
+        if (!data.fatal || fatalReported) return;
+        clearElementErrorTimer();
+        const instance = hlsRef.current;
+        if (
+          instance &&
+          data.type === HlsCtor.ErrorTypes.MEDIA_ERROR &&
+          mediaRecoveries < 2
+        ) {
+          mediaRecoveries += 1;
+          recordPlayerError(
+            video,
+            `hls.js ${data.details}: recovering (${mediaRecoveries}/2)`,
+          );
+          if (mediaRecoveries === 2) instance.swapAudioCodec();
+          instance.recoverMediaError();
+          return;
+        }
+        recordPlayerError(video, `hls.js ${data.details} (fatal)`);
+        reportFatal();
       });
       hls.on(HlsCtor.Events.MANIFEST_PARSED, (_e, data) => {
         setQualityItems(
@@ -366,6 +439,8 @@ export function useHlsVodPlayback(
 
     return () => {
       cancelled = true;
+      clearElementErrorTimer();
+      video.removeEventListener("error", onElementError);
       unregisterStats();
       setAudioImplRef.current = () => {};
       hls?.destroy();
