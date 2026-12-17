@@ -23,6 +23,11 @@ test("private, loopback, link-local and mapped addresses are not public", () => 
     "fe80::1",
     "::ffff:192.168.1.1",
     "::ffff:127.0.0.1",
+    "::ffff:c0a8:101",
+    "::ffff:7f00:1",
+    "::ffff:a00:1",
+    "64:ff9b::1",
+    "100::1",
   ]) {
     assert.equal(isPublicAddress(ip), false, ip);
   }
@@ -35,6 +40,7 @@ test("public addresses are public", () => {
     "142.132.230.73",
     "2001:4860:4860::8888",
     "::ffff:8.8.8.8",
+    "::ffff:808:808",
   ]) {
     assert.equal(isPublicAddress(ip), true, ip);
   }
@@ -76,6 +82,12 @@ test("publicOnlyLookup rejects a private address, single-address form", async ()
   const resolve = async () => [{ address: "127.0.0.1", family: 4 }];
   const lookup = publicOnlyLookup(resolve);
   await assert.rejects(() => runLookup(lookup, "evil.example", {}));
+});
+
+test("publicOnlyLookup rejects a hex IPv4-mapped private address", async () => {
+  const resolve = async () => [{ address: "::ffff:7f00:1", family: 6 }];
+  const lookup = publicOnlyLookup(resolve);
+  await assert.rejects(() => runLookup(lookup, "evil.example", { all: true }));
 });
 
 test("publicOnlyLookup accepts public addresses, options.all === true", async () => {
