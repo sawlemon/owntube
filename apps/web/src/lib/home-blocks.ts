@@ -13,7 +13,6 @@ export const HOME_BLOCK_TYPES = [
   "history",
   "continue",
   "queue",
-  "saved",
   "playlists",
   "playlist",
 ] as const;
@@ -176,7 +175,6 @@ export const SECTION_OPTIONS: Partial<
   favorites: [HIDE_WATCHED, HIDE_SHORTS, HIDE_IGNORED],
   tag: [MATCH_ALL_TAGS, HIDE_WATCHED, HIDE_SHORTS, HIDE_IGNORED],
   queue: [HIDE_WATCHED],
-  saved: [HIDE_WATCHED],
   playlist: [HIDE_WATCHED],
   history: [
     {
@@ -327,7 +325,6 @@ export const HOME_BLOCK_LABEL: Record<HomeBlockType, string> = {
   history: "History",
   continue: "Continue watching",
   queue: "Queue",
-  saved: "Saved",
   playlists: "Playlists",
   playlist: "Playlist",
 };
@@ -350,8 +347,6 @@ export function homeBlockHref(block: HomeBlock): string {
       return "/history";
     case "queue":
       return "/queue";
-    case "saved":
-      return "/saved";
     case "playlists":
       return "/playlists";
     case "playlist":

@@ -9,7 +9,7 @@ import {
 import { cn } from "@/lib/utils";
 import { trpc } from "@/trpc/react";
 
-type SwipeAction = "none" | "queue" | "saved" | "ignore" | "watched";
+type SwipeAction = "none" | "queue" | "ignore" | "watched";
 
 /** Release before this and the card snaps back; past it, release commits. */
 const COMMIT_PX = 120;
@@ -17,17 +17,15 @@ const MAX_TRANSLATE = 200;
 
 const ACTION_LABEL: Record<Exclude<SwipeAction, "none">, string> = {
   queue: "Queue",
-  saved: "Save",
   ignore: "Ignore",
   watched: "Watched",
 };
 
 const ACTION_GLYPH: Record<
   Exclude<SwipeAction, "none">,
-  "queue" | "save" | "ignore" | "watched"
+  "queue" | "ignore" | "watched"
 > = {
   queue: "queue",
-  saved: "save",
   ignore: "ignore",
   watched: "watched",
 };
@@ -86,7 +84,6 @@ export function CardSwipeLayer({
 
   function run(action: SwipeAction) {
     if (action === "queue") actions.toggleQueue(true);
-    else if (action === "saved") actions.toggleSave(true);
     else if (action === "ignore") actions.ignoreVideo();
     else if (action === "watched") void actions.markWatched();
   }

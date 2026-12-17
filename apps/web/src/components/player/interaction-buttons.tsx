@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ShareDialog } from "@/components/player/share-dialog";
-import { useActionToast } from "@/components/videos/action-toast";
 import { useVideoActions } from "@/components/videos/use-video-actions";
 import {
   MemoIcon,
@@ -19,7 +18,7 @@ import {
   PlaylistPicker,
   VideoActionsMenu,
 } from "@/components/videos/video-actions-menu";
-import { saveMembershipLabel } from "@/lib/save-membership";
+import { playlistMembershipLabel } from "@/lib/save-membership";
 import { cn } from "@/lib/utils";
 import { formatCompactCount } from "@/lib/video-display";
 import { useMemoComposerStore } from "@/stores/memo-composer-store";
@@ -47,13 +46,7 @@ function pillTone(active: boolean) {
     : "bg-[hsl(var(--muted)_/_0.6)] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]";
 }
 
-function Glyph({
-  id,
-  active,
-}: {
-  id: Exclude<VideoActionId, "playlist">;
-  active: boolean;
-}) {
+function Glyph({ id, active }: { id: VideoActionId; active: boolean }) {
   return (
     <span
       className={cn(active ? "animate-[ot-pop_250ms_ease-out]" : "")}
@@ -67,8 +60,8 @@ function Glyph({
 /**
  * Watch-page action row in the shared system: an icon-only segmented
  * like/dislike pair (either-or verbs share one pill; glyphs read without
- * labels), Save and Queue toggles, and the complete context-aware kebab so
- * every action (playlist, watched, ignore, block) is reachable here too.
+ * labels), Save (always the "Save to" playlist list, as on YouTube), the
+ * Queue toggle, and the complete context-aware kebab.
  */
 export function InteractionButtons({
   videoId,
@@ -125,32 +118,16 @@ export function InteractionButtons({
     };
   }, [saveMenuOpen]);
 
-  // One cue: the button label encodes membership (Save / Saved / <playlist
-  // name> / Saved (n)). Inactive press = instant save to the inbox; active
-  // press opens the picker where Saved + playlists are plain checkboxes.
-  const membership = saveMembershipLabel(
-    actions.state.saved,
+  // Save always opens the same "Save to" checklist; the label says where the
+  // video already is (Save / <playlist name> / Saved (n)).
+  const membership = playlistMembershipLabel(
     actions.playlistIds.size,
     actions.playlistName,
   );
-  const { showToast } = useActionToast();
   const openMemo = useMemoComposerStore((s) => s.open);
   const closeMemo = useMemoComposerStore((s) => s.close);
   const memoOpen = useMemoComposerStore((s) => s.composingVideoId === videoId);
-  const onSaveMainPress = () => {
-    if (membership.active) {
-      setSaveMenuOpen((o) => !o);
-    } else {
-      actions.toggleSave();
-      // Quick capture confirmed; "Change" jumps straight into filing.
-      showToast("Saved", {
-        undo: () => setSaveMenuOpen(true),
-        undoLabel: "Change",
-      });
-    }
-  };
-
-  const toggle = (id: "watched" | "save" | "queue") => {
+  const toggle = (id: "watched" | "queue") => {
     const active = isVideoActionActive(id, actions.state);
     const label =
       id === "watched"
@@ -224,14 +201,10 @@ export function InteractionButtons({
           aria-label={membership.label}
           aria-pressed={membership.active}
           aria-expanded={saveMenuOpen}
-          title={
-            membership.active
-              ? "Saved — click to choose where"
-              : "Save for later"
-          }
-          onClick={onSaveMainPress}
+          title={actions.labelFor("playlist")}
+          onClick={() => setSaveMenuOpen((o) => !o)}
         >
-          <Glyph id="save" active={membership.active} />
+          <Glyph id="playlist" active={membership.active} />
           <span className="hidden truncate 2xl:inline">{membership.label}</span>
         </button>
         {saveMenuOpen ? (
@@ -243,8 +216,6 @@ export function InteractionButtons({
             <PlaylistPicker
               actions={actions}
               onBack={() => setSaveMenuOpen(false)}
-              includeSaved
-              title="Save to"
             />
           </div>
         ) : null}
@@ -297,14 +268,7 @@ export function InteractionButtons({
         alwaysVisible
         triggerClassName="h-9 w-9 sm:h-10 sm:w-10 bg-[hsl(var(--muted)_/_0.6)] text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
         // These are this row's own controls; Share lives in the menu.
-        visibleActions={[
-          "like",
-          "dislike",
-          "watched",
-          "save",
-          "queue",
-          "playlist",
-        ]}
+        visibleActions={["like", "dislike", "watched", "queue", "playlist"]}
         topItems={[
           {
             key: "share",

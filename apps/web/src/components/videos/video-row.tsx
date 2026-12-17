@@ -193,11 +193,7 @@ export function VideoRow({
               surface={surface}
               // The ✕ already covers removal here — keep it out of the menu.
               visibleActions={
-                onRemove && surface === "queue"
-                  ? ["queue"]
-                  : onRemove && surface === "saved"
-                    ? ["save"]
-                    : undefined
+                onRemove && surface === "queue" ? ["queue"] : undefined
               }
             />
           </div>

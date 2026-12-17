@@ -16,7 +16,7 @@ import {
 import { cn } from "@/lib/utils";
 import { trpc } from "@/trpc/react";
 
-export type LibrarySection = "history" | "queue" | "saved";
+export type LibrarySection = "history" | "queue";
 /** Pages showing the merged subscription feed (home-block style options). */
 export type FeedSection = "subscriptions" | "favorites" | "tags" | "channel";
 export type OptionsSection = LibrarySection | FeedSection;
@@ -200,7 +200,7 @@ export function SectionOptionsMenu({
   // passes its feed (only once subscribed). History, Favorites, tags: none.
   const feedToCopy: { kind: RssFeedKind; refId: string } | undefined =
     rssFeed ??
-    (section === "queue" || section === "saved" || section === "subscriptions"
+    (section === "queue" || section === "subscriptions"
       ? { kind: section, refId: section }
       : undefined);
 

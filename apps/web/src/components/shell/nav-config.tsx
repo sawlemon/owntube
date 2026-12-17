@@ -12,8 +12,7 @@ export type NavKey =
   | "library"
   | "algorithm"
   | "playlists"
-  | "queue"
-  | "saved";
+  | "queue";
 
 export type NavItem = {
   key: NavKey;
@@ -241,22 +240,6 @@ const SettingsIcon = (
   </svg>
 );
 
-/** Full primary navigation list rendered in the desktop sidebar. */
-const SavedIcon = (
-  <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden
-  >
-    <title>Saved</title>
-    <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z" />
-  </svg>
-);
-
 const QueueIcon = (
   <svg
     viewBox="0 0 24 24"
@@ -475,17 +458,11 @@ export const SECONDARY_NAV: NavItem[] = [
     label: "Queue",
     icon: QueueIcon,
   },
-  {
-    key: "saved",
-    href: "/saved",
-    label: "Saved",
-    icon: SavedIcon,
-  },
 ];
 
 /**
  * Tabs in the mobile bottom bar (account button is added separately):
- * Home, Subscriptions, Recommended, Saved. Everything else stays reachable via
+ * Home, Subscriptions, Recommended, Playlists. Everything else stays reachable via
  * the sidebar/sheet.
  */
 const bottomNavItem = (key: string): NavItem => {
@@ -500,7 +477,7 @@ export const BOTTOM_NAV: NavItem[] = [
   bottomNavItem("home"),
   bottomNavItem("subs"),
   bottomNavItem("recommended"),
-  bottomNavItem("saved"),
+  bottomNavItem("playlists"),
 ];
 
 /**
@@ -525,9 +502,11 @@ export function navItemByKey(key: string): NavItem | undefined {
 /** Ordered items for a stored bottom-nav key list (drops unknown keys). */
 export function bottomNavItemsFromKeys(keys: readonly string[]): NavItem[] {
   const items: NavItem[] = [];
-  for (const key of keys) {
+  for (const stored of keys) {
+    // Saved became playlists: an old Saved tab opens Playlists.
+    const key = stored === "saved" ? "playlists" : stored;
     const item = NAV_ITEM_BY_KEY.get(key);
-    if (item) items.push(item);
+    if (item && !items.includes(item)) items.push(item);
   }
   return items;
 }

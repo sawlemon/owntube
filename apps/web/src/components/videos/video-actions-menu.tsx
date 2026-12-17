@@ -68,7 +68,6 @@ const CARD_SURFACES: ReadonlySet<VideoActionSurface> = new Set([
   "related",
   "queue",
   "history",
-  "saved",
   "playlist",
 ]);
 
@@ -117,7 +116,7 @@ function menuItemClass(active = false) {
 }
 
 /**
- * "Add to playlist" second step — a checklist (a video can join or leave
+ * The Save step, as on YouTube: "Save to" a checklist (a video can join or leave
  * several playlists in one visit) with an inline create field. Rendered
  * in-place inside whichever surface hosts it (popover view swap, sheet page,
  * shorts rail panel); never a second stacked overlay.
@@ -125,13 +124,10 @@ function menuItemClass(active = false) {
 export function PlaylistPicker({
   actions,
   onBack,
-  includeSaved = false,
-  title = "Add to playlist",
+  title = "Save to",
 }: {
   actions: ReturnType<typeof useVideoActions>;
   onBack: () => void;
-  /** Pin a "Saved" row on top — Saved is basically a playlist. */
-  includeSaved?: boolean;
   title?: string;
 }) {
   const [createMode, setCreateMode] = useState(false);
@@ -164,37 +160,6 @@ export function PlaylistPicker({
       {!createMode ? (
         <>
           <ul className="max-h-56 overflow-y-auto py-1">
-            {includeSaved ? (
-              <li>
-                <button
-                  type="button"
-                  className={cn(
-                    menuItemClass(),
-                    "border-b border-[hsl(var(--border))]",
-                  )}
-                  disabled={actions.pending}
-                  aria-pressed={actions.state.saved}
-                  onClick={() => actions.toggleSave()}
-                >
-                  <span
-                    className={cn(
-                      "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
-                      actions.state.saved
-                        ? "border-[hsl(var(--primary))] bg-[hsl(var(--primary))] text-white"
-                        : "border-[hsl(var(--border))]",
-                    )}
-                    aria-hidden
-                  >
-                    {actions.state.saved ? (
-                      <CheckIcon className="h-3 w-3" />
-                    ) : null}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-medium">
-                    Saved
-                  </span>
-                </button>
-              </li>
-            ) : null}
             {actions.playlists.isLoading ? (
               <li className="px-3 py-2 text-xs text-[hsl(var(--muted-foreground))]">
                 Loading…
@@ -207,7 +172,6 @@ export function PlaylistPicker({
                   <button
                     type="button"
                     className={menuItemClass()}
-                    disabled={actions.pending}
                     aria-pressed={isIn}
                     onClick={() => void actions.togglePlaylist(p.id, p.name)}
                   >
@@ -531,8 +495,18 @@ export function VideoActionsMenu({
                 disabled={actions.pending}
                 onClick={() => setView("playlist")}
               >
-                <span className="shrink-0 text-[hsl(var(--muted-foreground))]">
-                  <VideoActionGlyph id="playlist" />
+                <span
+                  className={cn(
+                    "shrink-0",
+                    actions.isActive("playlist")
+                      ? "text-[hsl(var(--primary))]"
+                      : "text-[hsl(var(--muted-foreground))]",
+                  )}
+                >
+                  <VideoActionGlyph
+                    id="playlist"
+                    active={actions.isActive("playlist")}
+                  />
                 </span>
                 <span className="min-w-0 flex-1 truncate">
                   {actions.labelFor("playlist")}
@@ -577,12 +551,7 @@ export function VideoActionsMenu({
   );
 
   const playlistPicker = (
-    <PlaylistPicker
-      actions={actions}
-      onBack={() => setView("main")}
-      includeSaved
-      title="Save to"
-    />
+    <PlaylistPicker actions={actions} onBack={() => setView("main")} />
   );
 
   const reasonLine = recommendationReason ? (

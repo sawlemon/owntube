@@ -824,12 +824,6 @@ export function PlayerChrome({
                         : "Mark watched",
                     },
                     {
-                      id: "save",
-                      active: videoActions.isActive("save"),
-                      onClick: () => videoActions.toggleSave(),
-                      label: videoActions.isActive("save") ? "Unsave" : "Save",
-                    },
-                    {
                       id: "queue",
                       active: videoActions.isActive("queue"),
                       onClick: () => videoActions.toggleQueue(),

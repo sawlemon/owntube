@@ -736,30 +736,6 @@ function QueueBlockBody({ block }: { block: HomeBlock }) {
   );
 }
 
-function SavedBlockBody({ block }: { block: HomeBlock }) {
-  const query = trpc.interactions.listSaved.useQuery();
-  const videos: BlockVideo[] = (query.data ?? [])
-    .slice(0, loadsOnScroll(block) ? undefined : blockFetchCount(block))
-    .map((item) => ({
-      videoId: item.videoId,
-      title: item.videoTitle,
-      channelId: item.channelId,
-      channelName: item.channelName,
-      channelAvatarUrl: item.channelAvatarUrl,
-      thumbnailUrl: item.thumbnailUrl,
-      durationSeconds: item.durationSeconds,
-    }));
-  const visible = useHideFinished(block, videos);
-  return (
-    <VideoBlockBody
-      videos={visible}
-      block={block}
-      surface="saved"
-      isLoading={query.isPending}
-    />
-  );
-}
-
 function PlaylistBlockBody({ block }: { block: HomeBlock }) {
   const playlistId = block.playlistId ?? 0;
   const scrollable = loadsOnScroll(block);
@@ -1014,8 +990,6 @@ function BlockBody({ block }: { block: HomeBlock }) {
       return <ContinueBlockBody block={block} />;
     case "queue":
       return <QueueBlockBody block={block} />;
-    case "saved":
-      return <SavedBlockBody block={block} />;
     case "playlists":
       return <PlaylistsBlockBody block={block} />;
     case "playlist":
@@ -1421,7 +1395,6 @@ const ADDABLE_TYPES: Exclude<HomeBlockType, "playlist" | "tag">[] = [
   "history",
   "continue",
   "queue",
-  "saved",
   "playlists",
 ];
 

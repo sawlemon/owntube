@@ -27,10 +27,10 @@ type VideoCardQuickActionsProps = {
 
 /**
  * The thumbnail hover buttons — the user's first three quick-action verbs
- * (defaults: Save, Ignore, Mark watched). Hover-capable devices only: on
+ * (defaults: Save, Queue, Mark watched). Hover-capable devices only: on
  * touch (phone/tablet) a tap on the thumbnail opens the video straight away,
  * and every action lives in the always-visible ⋯ menu instead.
- * "Add to playlist" opens the shared picker in a popover; membership state
+ * Save opens the shared "Save to" playlist picker in a popover; membership state
  * shows as pills, so these buttons never persist un-hovered.
  */
 export function VideoCardQuickActions({
@@ -103,39 +103,15 @@ export function VideoCardQuickActions({
       )}
     >
       {quick.map((id) => {
-        if (id === "save") {
-          // One-cue save: active when in Saved or any playlist; inactive
-          // press captures to the inbox, active press opens the picker.
-          const active = actions.state.saved || actions.playlistIds.size > 0;
-          return (
-            <button
-              key={id}
-              type="button"
-              className={buttonClass(active || pickerOpen)}
-              title={active ? "Saved — click to choose where" : "Save"}
-              aria-label="Save"
-              aria-pressed={active}
-              aria-expanded={pickerOpen}
-              disabled={actions.pending}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (active) setPickerOpen((o) => !o);
-                else actions.runAction("save");
-              }}
-            >
-              <VideoActionGlyph id="save" active={active} className="h-4 w-4" />
-            </button>
-          );
-        }
         if (id === "playlist") {
           return (
             <button
               key={id}
               type="button"
-              className={buttonClass(pickerOpen)}
-              title="Add to playlist"
-              aria-label="Add to playlist"
+              className={buttonClass(actions.state.inPlaylist || pickerOpen)}
+              title={actions.labelFor("playlist")}
+              aria-label="Save to playlist"
+              aria-pressed={actions.state.inPlaylist}
               aria-expanded={pickerOpen}
               onClick={(e) => {
                 e.preventDefault();
@@ -143,7 +119,11 @@ export function VideoCardQuickActions({
                 setPickerOpen((o) => !o);
               }}
             >
-              <VideoActionGlyph id="playlist" className="h-4 w-4" />
+              <VideoActionGlyph
+                id="playlist"
+                active={actions.state.inPlaylist}
+                className="h-4 w-4"
+              />
             </button>
           );
         }
@@ -173,7 +153,7 @@ export function VideoCardQuickActions({
       {pickerOpen ? (
         <div
           role="dialog"
-          aria-label="Add to playlist"
+          aria-label="Save to"
           className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] pt-2 text-sm shadow-lg"
           onClick={(e) => {
             e.preventDefault();
@@ -181,12 +161,7 @@ export function VideoCardQuickActions({
           }}
           onKeyDown={(e) => e.stopPropagation()}
         >
-          <PlaylistPicker
-            actions={actions}
-            onBack={closePicker}
-            includeSaved
-            title="Save to"
-          />
+          <PlaylistPicker actions={actions} onBack={closePicker} />
         </div>
       ) : null}
     </div>
