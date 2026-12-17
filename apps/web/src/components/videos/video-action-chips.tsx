@@ -7,7 +7,7 @@ import {
   type VideoActionId,
   videoActionShortLabel,
 } from "@/components/videos/video-action-registry";
-import { saveMembershipLabel } from "@/lib/save-membership";
+import { playlistMembershipLabel } from "@/lib/save-membership";
 import { cn } from "@/lib/utils";
 
 /**
@@ -38,19 +38,15 @@ function Chip({
   standalone = true,
   onOpenPlaylistPicker,
 }: {
-  id: Exclude<VideoActionId, "playlist">;
+  id: VideoActionId;
   actions: VideoActions;
   standalone?: boolean;
-  /** One-cue save: an active save chip opens the picker instead. */
+  /** The Save chip opens the "Save to" playlist picker. */
   onOpenPlaylistPicker?: () => void;
 }) {
   const saveMembership =
-    id === "save"
-      ? saveMembershipLabel(
-          actions.state.saved,
-          actions.playlistIds.size,
-          actions.playlistName,
-        )
+    id === "playlist"
+      ? playlistMembershipLabel(actions.playlistIds.size, actions.playlistName)
       : null;
   const active = saveMembership
     ? saveMembership.active
@@ -74,8 +70,8 @@ function Chip({
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        if (saveMembership?.active && onOpenPlaylistPicker) {
-          onOpenPlaylistPicker();
+        if (id === "playlist") {
+          onOpenPlaylistPicker?.();
           return;
         }
         actions.runAction(id);
@@ -124,7 +120,7 @@ export function QuickActionChips({
   onOpenPlaylistPicker,
 }: {
   /** Ordered quick-action verbs (user preference), max 4 rendered. */
-  ids: readonly Exclude<VideoActionId, "playlist">[];
+  ids: readonly VideoActionId[];
   actions: VideoActions;
   className?: string;
   onOpenPlaylistPicker?: () => void;

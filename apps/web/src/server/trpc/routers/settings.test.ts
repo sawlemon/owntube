@@ -76,13 +76,12 @@ describe("settingsRouter", () => {
       theme: "dark",
       visualTheme: "terminal",
       enableSwipeGestures: false,
-      swipeGestures: { left: "none", right: "saved" },
-      bottomNav: ["home", "saved"],
+      swipeGestures: { left: "none", right: "watched" },
+      bottomNav: ["home", "playlists"],
       homeBlocks: [{ id: "only-queue", type: "queue" }],
       sectionPrefs: {
         history: { hideCompleted: true, rowSize: "sm" },
         queue: { hideCompleted: false, rowSize: "md" },
-        saved: { hideCompleted: false, rowSize: "md" },
       },
     });
 
@@ -93,8 +92,8 @@ describe("settingsRouter", () => {
     expect(fetched.theme).toBe("dark");
     expect(fetched.visualTheme).toBe("terminal");
     expect(fetched.enableSwipeGestures).toBe(false);
-    expect(fetched.swipeGestures).toEqual({ left: "none", right: "saved" });
-    expect(fetched.bottomNav).toEqual(["home", "saved"]);
+    expect(fetched.swipeGestures).toEqual({ left: "none", right: "watched" });
+    expect(fetched.bottomNav).toEqual(["home", "playlists"]);
     expect(fetched.homeBlocks.map((b) => b.id)).toEqual(["only-queue"]);
     expect(fetched.sectionPrefs.history.hideCompleted).toBe(true);
     // Feed pages saved before their options existed get the defaults.

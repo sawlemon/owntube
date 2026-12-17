@@ -1,24 +1,18 @@
 /**
- * One cue for "can I find this later?": the save control's label encodes
- * membership across Saved (the inbox) and playlists.
+ * One cue for "can I find this later?": the Save control's label says which
+ * playlists the video is in.
  *
- *   Save       — nowhere (inactive)
- *   Saved      — inbox only
+ *   Save       — in none (inactive)
  *   <name>     — exactly one playlist
- *   Saved (n)  — n places total (inbox + playlists)
+ *   Saved (n)  — n playlists
  */
-export function saveMembershipLabel(
-  saved: boolean,
+export function playlistMembershipLabel(
   playlistCount: number,
   playlistName?: string,
 ): { label: string; active: boolean } {
-  const places = (saved ? 1 : 0) + playlistCount;
-  if (places === 0) return { label: "Save", active: false };
-  if (places === 1) {
-    return {
-      label: saved ? "Saved" : (playlistName ?? "Saved"),
-      active: true,
-    };
+  if (playlistCount === 0) return { label: "Save", active: false };
+  if (playlistCount === 1) {
+    return { label: playlistName ?? "Saved", active: true };
   }
-  return { label: `Saved (${places})`, active: true };
+  return { label: `Saved (${playlistCount})`, active: true };
 }

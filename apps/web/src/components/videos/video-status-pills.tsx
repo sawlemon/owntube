@@ -11,7 +11,7 @@ import {
 import type { VideoActionSurface } from "@/components/videos/video-action-registry";
 import { useVideoMembership } from "@/components/videos/video-membership-context";
 import { memoDisplayText, memoPlainText } from "@/lib/memos";
-import { saveMembershipLabel } from "@/lib/save-membership";
+import { playlistMembershipLabel } from "@/lib/save-membership";
 import { cn } from "@/lib/utils";
 import { watchHref } from "@/lib/yt-routes";
 
@@ -31,7 +31,6 @@ export const SURFACE_PILL_OMIT: Partial<
   Record<VideoActionSurface, readonly ("queued" | "saved")[]>
 > = {
   queue: ["queued"],
-  saved: ["saved"],
   playlist: ["saved"],
 };
 
@@ -68,9 +67,8 @@ export function VideoStatusPills({
   const router = useRouter();
   const membership = useVideoMembership(videoId);
   const queued = membership.queued && !effectiveOmit.includes("queued");
-  // One cue: label encodes membership (Saved / <playlist> / Saved (n)).
-  const save = saveMembershipLabel(
-    membership.saved,
+  // One cue: label encodes membership (<playlist> / Saved (n)).
+  const save = playlistMembershipLabel(
     membership.playlistIds.size,
     membership.playlistName,
   );
@@ -122,15 +120,14 @@ export function VideoStatusPills({
         ? pill(
             save.label,
             <SavedIcon className={iconClass} />,
-            membership.saved
-              ? "/saved"
-              : membership.playlistId != null
-                ? `/playlists/${membership.playlistId}`
-                : "/saved",
+            membership.playlistIds.size === 1 && membership.playlistId != null
+              ? `/playlists/${membership.playlistId}`
+              : "/playlists",
             {
-              title: membership.saved
-                ? "Saved — go to saved videos"
-                : `In playlist: ${membership.playlistName ?? ""} — open playlist`,
+              title:
+                membership.playlistIds.size === 1
+                  ? `In playlist: ${membership.playlistName ?? ""} — open playlist`
+                  : `In ${membership.playlistIds.size} playlists — open playlists`,
               className: "max-w-[10rem]",
             },
           )

@@ -26,7 +26,6 @@ export const SIDEBAR_NAV_KEYS = [
   "favorites",
   "playlists",
   "queue",
-  "saved",
   "divider:2",
   SIDEBAR_FOLLOWING,
 ] as const;

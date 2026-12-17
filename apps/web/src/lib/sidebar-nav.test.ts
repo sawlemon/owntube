@@ -19,18 +19,18 @@ describe("resolveSidebarEntries", () => {
 
   it("keeps the stored order and hidden flags, dropping unknown and repeated keys", () => {
     const stored = [
-      { key: "saved", hidden: true },
+      { key: "queue", hidden: true },
       { key: "bogus", hidden: false },
       ...DEFAULT_SIDEBAR_NAV.items,
     ];
     const out = resolveSidebarEntries(stored);
     expect(out).toHaveLength(SIDEBAR_NAV_KEYS.length);
-    expect(out[0]).toEqual({ key: "saved", hidden: true });
-    expect(out.filter((e) => e.key === "saved")).toHaveLength(1);
+    expect(out[0]).toEqual({ key: "queue", hidden: true });
+    expect(out.filter((e) => e.key === "queue")).toHaveLength(1);
   });
 
   it("keeps added separators and never brings back removed ones", () => {
-    const stored = shown("home", "divider:7", "saved", "divider:9");
+    const stored = shown("home", "divider:7", "queue", "divider:9");
     const keys = resolveSidebarEntries(stored).map((e) => e.key);
     expect(keys.filter(isDividerKey)).toEqual(["divider:7", "divider:9"]);
     expect(keys).not.toContain("divider");
@@ -63,7 +63,6 @@ describe("sidebarSlots", () => {
       "favorites",
       "playlists",
       "queue",
-      "saved",
       "divider",
       "following",
     ]);
@@ -73,11 +72,11 @@ describe("sidebarSlots", () => {
     const entries = [
       ...shown("home"),
       { key: "shorts", hidden: true },
-      ...shown("following", "saved"),
+      ...shown("following", "queue"),
     ];
     expect(sidebarSlots(entries, { signedIn: false })).toEqual([
       { kind: "link", key: "home" },
-      { kind: "link", key: "saved" },
+      { kind: "link", key: "queue" },
     ]);
   });
 
@@ -88,14 +87,14 @@ describe("sidebarSlots", () => {
       "following",
       "divider:1",
       "divider:2",
-      "saved",
+      "queue",
       "divider:3",
     );
     expect(sidebarSlots(entries, { signedIn: true })).toEqual([
       { kind: "link", key: "home" },
       { kind: "following" },
       { kind: "divider" },
-      { kind: "link", key: "saved" },
+      { kind: "link", key: "queue" },
     ]);
   });
 });

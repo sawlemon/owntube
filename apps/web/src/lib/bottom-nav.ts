@@ -15,7 +15,7 @@ export const DEFAULT_BOTTOM_NAV_KEYS = [
   "home",
   "subs",
   "recommended",
-  "saved",
+  "playlists",
 ] as const;
 
 /** Clamp/sanitize an arbitrary key list to a valid bar (dedupe, drop empties, cap). */
@@ -26,7 +26,8 @@ export function sanitizeBottomNav(
   const seen = new Set<string>();
   const out: string[] = [];
   for (const k of keys ?? []) {
-    const key = k.trim();
+    // Saved became playlists: its tab now opens Playlists.
+    const key = k.trim() === "saved" ? "playlists" : k.trim();
     if (key && !seen.has(key)) {
       seen.add(key);
       out.push(key);

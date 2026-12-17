@@ -72,7 +72,6 @@ const sectionTitle = (id: (typeof SECTIONS)[number]["id"]) =>
 const SWIPE_OPTIONS: { value: SwipeAction; label: string }[] = [
   { value: "none", label: "Nothing" },
   { value: "queue", label: "Add to queue" },
-  { value: "saved", label: "Save" },
   { value: "ignore", label: "Ignore" },
   { value: "watched", label: "Mark watched" },
 ];

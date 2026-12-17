@@ -6,7 +6,6 @@ import { trpc } from "@/trpc/react";
 const EMPTY_ID_SET: ReadonlySet<number> = new Set();
 
 export type VideoMembership = {
-  saved: boolean;
   queued: boolean;
   /** Name of a playlist the video belongs to, if any. */
   playlistName?: string;
@@ -25,7 +24,6 @@ export type WatchProgress = {
 };
 
 type VideoMembershipValue = {
-  savedIds: ReadonlySet<string>;
   queuedIds: ReadonlySet<string>;
   playlistByVideo: ReadonlyMap<string, PlaylistRef>;
   playlistIdsByVideo: ReadonlyMap<string, ReadonlySet<number>>;
@@ -33,7 +31,6 @@ type VideoMembershipValue = {
 };
 
 const EMPTY: VideoMembershipValue = {
-  savedIds: new Set(),
   queuedIds: new Set(),
   playlistByVideo: new Map(),
   playlistIdsByVideo: new Map(),
@@ -43,17 +40,14 @@ const EMPTY: VideoMembershipValue = {
 const VideoMembershipContext = createContext<VideoMembershipValue>(EMPTY);
 
 /**
- * Loads the user's saved / queued / playlisted video sets **once per page** and
+ * Loads the user's queued / playlisted video sets **once per page** and
  * shares them so any video card can render status pills with an O(1) lookup —
- * instead of each card querying membership on its own. All three queries are
+ * instead of each card querying membership on its own. The queries are
  * lightweight (id-only) and gated on an authenticated session; signed-out users
  * hydrate the empty sets and render no pills.
  */
 export function VideoMembershipProvider({ children }: { children: ReactNode }) {
   const authed = trpc.auth.session.useQuery().data?.authed ?? false;
-  const savedQuery = trpc.interactions.savedIds.useQuery(undefined, {
-    enabled: authed,
-  });
   const queueQuery = trpc.queue.list.useQuery(undefined, { enabled: authed });
   const playlistQuery = trpc.playlists.membership.useQuery(undefined, {
     enabled: authed,
@@ -63,7 +57,6 @@ export function VideoMembershipProvider({ children }: { children: ReactNode }) {
   });
 
   const value = useMemo<VideoMembershipValue>(() => {
-    const savedIds = new Set(savedQuery.data ?? []);
     const queuedIds = new Set((queueQuery.data ?? []).map((i) => i.videoId));
     const playlistByVideo = new Map<string, PlaylistRef>();
     const playlistIdsByVideo = new Map<string, Set<number>>();
@@ -95,18 +88,12 @@ export function VideoMembershipProvider({ children }: { children: ReactNode }) {
       });
     }
     return {
-      savedIds,
       queuedIds,
       playlistByVideo,
       playlistIdsByVideo,
       progressByVideo,
     };
-  }, [
-    savedQuery.data,
-    queueQuery.data,
-    playlistQuery.data,
-    progressQuery.data,
-  ]);
+  }, [queueQuery.data, playlistQuery.data, progressQuery.data]);
 
   return (
     <VideoMembershipContext.Provider value={value}>
@@ -116,21 +103,21 @@ export function VideoMembershipProvider({ children }: { children: ReactNode }) {
 }
 
 export function useVideoMembership(videoId?: string): VideoMembership {
-  const { savedIds, queuedIds, playlistByVideo, playlistIdsByVideo } =
-    useContext(VideoMembershipContext);
+  const { queuedIds, playlistByVideo, playlistIdsByVideo } = useContext(
+    VideoMembershipContext,
+  );
   return useMemo(() => {
     if (!videoId) {
-      return { saved: false, queued: false, playlistIds: EMPTY_ID_SET };
+      return { queued: false, playlistIds: EMPTY_ID_SET };
     }
     const playlist = playlistByVideo.get(videoId);
     return {
-      saved: savedIds.has(videoId),
       queued: queuedIds.has(videoId),
       playlistName: playlist?.name,
       playlistId: playlist?.id,
       playlistIds: playlistIdsByVideo.get(videoId) ?? EMPTY_ID_SET,
     };
-  }, [videoId, savedIds, queuedIds, playlistByVideo, playlistIdsByVideo]);
+  }, [videoId, queuedIds, playlistByVideo, playlistIdsByVideo]);
 }
 
 /** The full per-video progress map (list filtering, e.g. hide-finished). */

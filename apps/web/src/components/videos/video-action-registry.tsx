@@ -4,7 +4,6 @@ import {
   DislikeIcon,
   IgnoreIcon,
   LikeIcon,
-  PlaylistIcon,
   QueuedIcon,
   QueueIcon,
   SavedIcon,
@@ -20,9 +19,12 @@ import {
  * icon, and placement — defined once, changed once.
  */
 
+/**
+ * "playlist" is the Save control: like YouTube's, it always opens the
+ * "Save to" playlist checklist (there is no separate saved inbox).
+ */
 export type VideoActionId =
   | "queue"
-  | "save"
   | "playlist"
   | "like"
   | "dislike"
@@ -39,13 +41,13 @@ export type VideoActionSurface =
   | "shorts"
   | "queue"
   | "history"
-  | "saved"
   | "playlist"
   | "watch";
 
 export type VideoActionState = {
   queued: boolean;
-  saved: boolean;
+  /** In at least one playlist: what the Save control shows as "saved". */
+  inPlaylist: boolean;
   liked: boolean;
   disliked: boolean;
   watched: boolean;
@@ -58,7 +60,7 @@ export type VideoActionState = {
  * Groups render with separators between them.
  */
 const BASE_GROUPS: VideoActionId[][] = [
-  ["queue", "save", "playlist"],
+  ["playlist", "queue"],
   // Reactions read as one gesture set: like | ignore | dislike.
   ["like", "ignore", "dislike"],
   ["watched"],
@@ -74,10 +76,7 @@ function isHiddenOn(id: VideoActionId, surface: VideoActionSurface): boolean {
     case "ignore":
       // Library pages: removal is the row's own affordance, not "hide from feeds".
       return (
-        surface === "queue" ||
-        surface === "history" ||
-        surface === "saved" ||
-        surface === "playlist"
+        surface === "queue" || surface === "history" || surface === "playlist"
       );
     default:
       return false;
@@ -101,10 +100,8 @@ export function videoActionLabel(
     case "queue":
       if (surface === "queue") return "Remove from queue";
       return state.queued ? "Remove from queue" : "Add to queue";
-    case "save":
-      return state.saved ? "Remove from saved" : "Save";
     case "playlist":
-      return "Add to playlist";
+      return state.inPlaylist ? "Saved — change playlists" : "Save to playlist";
     case "like":
       return state.liked ? "Liked" : "Like";
     case "dislike":
@@ -126,10 +123,8 @@ export function videoActionShortLabel(
   switch (id) {
     case "queue":
       return state.queued ? "Queued" : "Queue";
-    case "save":
-      return state.saved ? "Saved" : "Save";
     case "playlist":
-      return "Playlist";
+      return state.inPlaylist ? "Saved" : "Save";
     case "like":
       return state.liked ? "Liked" : "Like";
     case "dislike":
@@ -150,8 +145,8 @@ export function isVideoActionActive(
   switch (id) {
     case "queue":
       return state.queued;
-    case "save":
-      return state.saved;
+    case "playlist":
+      return state.inPlaylist;
     case "like":
       return state.liked;
     case "dislike":
@@ -184,11 +179,8 @@ export function VideoActionGlyph({
     case "queue":
       icon = active ? <QueuedIcon {...props} /> : <QueueIcon {...props} />;
       break;
-    case "save":
-      icon = active ? <SavedIcon {...props} /> : <SaveIcon {...props} />;
-      break;
     case "playlist":
-      icon = <PlaylistIcon {...props} />;
+      icon = active ? <SavedIcon {...props} /> : <SaveIcon {...props} />;
       break;
     case "like":
       icon = <LikeIcon {...props} />;
