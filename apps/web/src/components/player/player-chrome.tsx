@@ -1257,6 +1257,8 @@ export function PlayerChrome({
           onToggleMute={() => adapter.toggleMuted()}
           pipActive={adapter.pictureInPicture}
           onTogglePip={() => adapter.togglePictureInPicture()}
+          fsActive={fsActive}
+          onToggleFs={toggleFs}
           videoId={videoId}
           isAuthed={tvsEnabled}
           onSentToTv={setSentToTv}
@@ -1285,9 +1287,11 @@ export function PlayerChrome({
 
 /**
  * Mobile counterpart of the desktop control cluster: everything beyond
- * play/seek/volume/fullscreen lives in this bottom sheet, opened by the ⋯
- * button. Rendered inside the player root (not portaled) so it also shows in
- * element fullscreen, where `fixed` positions against the fullscreen element.
+ * play/seek/volume lives in this bottom sheet, opened by the ⋯
+ * button. The fullscreen toggle is also listed here.
+ * Rendered inside the player root (not portaled) so it also shows in
+ * element fullscreen, where `fixed` positions against the fullscreen
+ * element.
  */
 /**
  * YouTube's Autoplay switch: a short track whose knob shows play when on and
@@ -1365,6 +1369,8 @@ function PlayerMobileMenu({
   open,
   onOpenChange,
   shellRef,
+  fsActive,
+  onToggleFs,
 }: Pick<
   ComponentProps<typeof SettingsMenu>,
   "quality" | "audio" | "captions" | "rate" | "setRate"
@@ -1389,6 +1395,10 @@ function PlayerMobileMenu({
   onSentToTv: (tvName: string) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Whether the player shell is in fullscreen. */
+  fsActive: boolean;
+  /** Toggle element fullscreen (falls back to Apple's player on iPhone). */
+  onToggleFs: () => void | Promise<void>;
   /** The element that goes fullscreen — the sheet portals into it so it also paints there. */
   shellRef: React.RefObject<HTMLElement | null>;
 }) {
@@ -1492,6 +1502,25 @@ function PlayerMobileMenu({
           />
         </div>
       ) : null}
+      <button
+        type="button"
+        onClick={() => {
+          onClose();
+          onToggleFs();
+        }}
+        className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 hover:bg-white/10"
+        aria-pressed={fsActive}
+      >
+        <span>Fullscreen</span>
+        <span
+          className={cn(
+            "text-xs",
+            fsActive ? "text-[hsl(var(--primary))]" : "text-zinc-400",
+          )}
+        >
+          {fsActive ? "On" : "Off"}
+        </span>
+      </button>
       <div className={hasActions ? "border-t border-white/10" : ""}>
         <SettingsMenu
           variant="embedded"
