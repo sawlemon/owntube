@@ -12,6 +12,7 @@ import {
   registerStatsSource,
 } from "@/components/player/player-stats";
 import { languageFirstAudioMenuLabel } from "@/lib/audio-track-label";
+import { retryAutoplayMuted } from "@/lib/autoplay-muted";
 import { dashQualityCapKbps } from "@/lib/dash-quality-cap";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import { qualityLabel, tallest } from "@/lib/quality-label";
@@ -258,6 +259,11 @@ export function useDashPlayback(
             defaultEnabled: false,
           },
         },
+      });
+      // dash.js plays itself when initialized with autoplay; when the
+      // browser's autoplay policy refuses that, start muted instead.
+      player.on("playbackNotAllowed", () => {
+        void retryAutoplayMuted(video);
       });
       player.on("error", (e: DashErrorEvent) => {
         // A caption track can fail (YouTube's timedtext refuses now and

@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PlayerAdapter } from "@/components/player/player-types";
 import { useRemotePlayback } from "@/hooks/use-remote-playback";
+import {
+  AUTOPLAY_MUTED_EVENT,
+  clearAutoplayMuted,
+  isAutoplayMuted,
+} from "@/lib/autoplay-muted";
 import { volumeGainFor } from "@/lib/player-volume-gain";
 import { castButtonState, isPlayingRemotely } from "@/lib/remote-playback";
 
@@ -29,6 +34,7 @@ export function useNativeAdapter(opts: {
   const bump = useCallback(() => force((x) => x + 1), []);
   const [muted, setMuted] = useState(opts.initialMuted ?? false);
   const muteIntent = useRef(opts.initialMuted ?? false);
+  const [autoplayMuted, setAutoplayMuted] = useState(false);
   const [pictureInPicture, setPictureInPicture] = useState(false);
 
   const castSelf = opts.castSelf ?? false;
@@ -134,31 +140,57 @@ export function useNativeAdapter(opts: {
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
+    const onAutoplayMuted = () => {
+      // The fallback muted the element behind the adapter: show the prompt
+      // and treat the element as muted, but keep the viewer's mute intent so
+      // unmuting (including from outside the adapter) does not get undone by
+      // the restore below.
+      setAutoplayMuted(true);
+      setMuted(true);
+    };
+    v.addEventListener(AUTOPLAY_MUTED_EVENT, onAutoplayMuted);
+
     if (opts.followElementMute) {
       const reflect = () => {
         muteIntent.current = v.muted;
         setMuted(v.muted);
+        if (!v.muted) {
+          clearAutoplayMuted(v);
+          setAutoplayMuted(false);
+        }
       };
       v.addEventListener("volumechange", reflect);
       reflect();
-      return () => v.removeEventListener("volumechange", reflect);
+      return () => {
+        v.removeEventListener("volumechange", reflect);
+        v.removeEventListener(AUTOPLAY_MUTED_EVENT, onAutoplayMuted);
+      };
     }
+    const output = audioRef.current ?? v;
+    const onVolumeChange = () => {
+      if (!output.muted) {
+        clearAutoplayMuted(v);
+        setAutoplayMuted(false);
+      }
+    };
     const restore = () => {
       if (document.visibilityState !== "visible") return;
-      const output = audioRef.current ?? v;
+      if (isAutoplayMuted(v)) return;
       const expected = muteIntent.current || externalVolume <= 0;
       if (output.muted === expected) return;
       if (audioRef.current) syncCompanionVolume({ muted: expected });
       else applyVideoElementVolume({ muted: expected });
     };
-    const output = audioRef.current ?? v;
+    output.addEventListener("volumechange", onVolumeChange);
     output.addEventListener("volumechange", restore);
     document.addEventListener("visibilitychange", restore);
     window.addEventListener("pageshow", restore);
     return () => {
+      output.removeEventListener("volumechange", onVolumeChange);
       output.removeEventListener("volumechange", restore);
       document.removeEventListener("visibilitychange", restore);
       window.removeEventListener("pageshow", restore);
+      v.removeEventListener(AUTOPLAY_MUTED_EVENT, onAutoplayMuted);
     };
   }, [
     opts.followElementMute,
@@ -312,6 +344,7 @@ export function useNativeAdapter(opts: {
     bufferedEnd: buffered,
     volume: externalVolume,
     muted,
+    autoplayMuted: autoplayMuted && muted,
     playbackRate: v?.playbackRate ?? 1,
     play: () => {
       const v = videoRef.current;
@@ -366,6 +399,11 @@ export function useNativeAdapter(opts: {
       const nextMuted = n <= 0;
       muteIntent.current = nextMuted;
       setMuted(nextMuted);
+      if (!nextMuted) {
+        const el = videoRef.current;
+        if (el) clearAutoplayMuted(el);
+        setAutoplayMuted(false);
+      }
       // Apply immediately so the change happens within the user gesture; the
       // effect above also keeps things in sync as React state catches up.
       const a = audioRef.current;
@@ -379,9 +417,14 @@ export function useNativeAdapter(opts: {
       }
     },
     toggleMuted: () => {
-      const next = !muteIntent.current;
+      const next = autoplayMuted && muted ? false : !muteIntent.current;
       muteIntent.current = next;
       setMuted(next);
+      if (!next) {
+        const el = videoRef.current;
+        if (el) clearAutoplayMuted(el);
+        setAutoplayMuted(false);
+      }
       const a = audioRef.current;
       if (a) {
         syncCompanionVolume({ muted: next });
