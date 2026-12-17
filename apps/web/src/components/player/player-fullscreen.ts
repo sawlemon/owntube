@@ -147,6 +147,8 @@ export function useFullscreenShell(
       | (HTMLVideoElement & {
           webkitExitFullscreen?: () => void;
           webkitDisplayingFullscreen?: boolean;
+          webkitEnterFullscreen?: () => void;
+          webkitSupportsFullscreen?: boolean;
         })
       | null;
     const doc = document as Document & {
@@ -178,10 +180,18 @@ export function useFullscreenShell(
         await el.requestFullscreen();
         return;
       }
-      // iPhone has no element fullscreen. Apple's own player
-      // (webkitEnterFullscreen) would replace our chrome and showed portrait
-      // video small, so pin our shell to the viewport instead; the video
-      // fills it in either orientation (object-contain).
+      // iPhone: no element fullscreen — hand off to Apple's real fullscreen
+      // player. JS still drives the element, so SponsorBlock skips keep working;
+      // captions switch to native `showing` cues via usePlayerCaptions.
+      if (
+        typeof video?.webkitEnterFullscreen === "function" &&
+        video.webkitSupportsFullscreen !== false
+      ) {
+        video.webkitEnterFullscreen();
+        return;
+      }
+      // No fullscreen API at all: pin the shell to the viewport so the custom
+      // controls stay usable.
       setPseudo(true);
     } catch {
       // Standard request failed/denied — fall back to CSS pseudo-fullscreen.
