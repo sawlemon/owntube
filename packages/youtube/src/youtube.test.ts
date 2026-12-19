@@ -63,7 +63,7 @@ describe("YouTube.playable", () => {
     expect(asked).toEqual(["VISIONOS", "WEB"]);
   });
 
-  it("does not try another client for members-only, age or bot answers", async () => {
+  it("does not try another client for members-only answers", async () => {
     const { yt, asked } = youtube({
       VISIONOS: {
         playabilityStatus: {
@@ -77,6 +77,31 @@ describe("YouTube.playable", () => {
       "members-only",
     );
     expect(asked).toEqual(["VISIONOS"]);
+  });
+
+  it("falls back to WEB for a VISIONOS bot check when PO tokens exist", async () => {
+    const { yt, asked } = youtube(
+      {
+        VISIONOS: {
+          playabilityStatus: {
+            status: "LOGIN_REQUIRED",
+            reason: "Sign in to confirm you're not a bot",
+          },
+        },
+        WEB: ok,
+      },
+      {
+        poTokens: {
+          mintVisitor: async (binding) => `po-${binding}`,
+          mintContent: async (binding) => `po-${binding}`,
+          close: async () => {},
+        },
+      },
+    );
+    const result = await yt.playable("botcheck111");
+    expect(result.unplayable).toBeNull();
+    expect(result.identity.name).toBe("WEB");
+    expect(asked).toEqual(["VISIONOS", "WEB"]);
   });
 
   it("keeps VISIONOS's answer when WEB cannot play it either", async () => {

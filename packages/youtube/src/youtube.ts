@@ -189,11 +189,17 @@ export class YouTube {
     options: { reloadToken?: string },
   ): Promise<Playable> {
     const first = await this.player(videoId, VISIONOS, options);
-    if (
-      first.unplayable?.kind !== "unplayable" &&
-      first.unplayable?.kind !== "unavailable"
-    )
-      return first;
+    const firstKind = first.unplayable?.kind;
+    // VISIONOS is preferred (no PO token). Fall back to WEB when VISIONOS
+    // refuses the video, or when it hits a bot check and we can attach a
+    // BotGuard PO token (VISIONOS cannot carry one).
+    const botCheck =
+      firstKind === "bot-check" || firstKind === "login-required";
+    const shouldFallback =
+      firstKind === "unplayable" ||
+      firstKind === "unavailable" ||
+      (botCheck && Boolean(this.#poTokens));
+    if (!firstKind || !shouldFallback) return first;
     const fallback = await this.player(videoId, WEB, options);
     const kind = fallback.unplayable?.kind;
     if (!kind || kind === "bot-check" || kind === "login-required")
