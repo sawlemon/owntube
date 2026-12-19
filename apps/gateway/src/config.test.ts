@@ -12,6 +12,8 @@ describe("loadConfig", () => {
       signingKey: "k".repeat(32),
       transport: "auto",
       poTokens: true,
+      poBrowser: false,
+      proxyUrl: undefined,
       egressFamily: "auto",
       cacheDir: "data/cache",
       imageCacheMaxBytes: 1024 * 1024 * 1024,
@@ -53,6 +55,12 @@ describe("loadConfig", () => {
   it("turns PO tokens off with GATEWAY_PO_TOKENS=false", () => {
     expect(loadConfig({ ...KEY, GATEWAY_PO_TOKENS: "false" }).poTokens).toBe(
       false,
+    );
+  });
+
+  it("enables real-browser minting only when requested", () => {
+    expect(loadConfig({ ...KEY, GATEWAY_PO_BROWSER: "true" }).poBrowser).toBe(
+      true,
     );
   });
 

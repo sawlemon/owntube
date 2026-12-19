@@ -16,6 +16,10 @@ RUN pnpm install --frozen-lockfile --prod --filter gateway...
 FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
+# One system Chromium, started lazily by the gateway; no separate browser daemon.
+# `--disable-dev-shm-usage` is passed at launch, so no extra shm mount is required.
+RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
 COPY --from=deps /app /app
 COPY tsconfig.node.json ./
 COPY packages/youtube/src packages/youtube/src

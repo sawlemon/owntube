@@ -1,4 +1,5 @@
 import { serve } from "@hono/node-server";
+import { BrowserPoTokenMinter } from "@owntube/youtube/browser-potoken";
 import { Catalog } from "@owntube/youtube/catalog";
 import { WEB } from "@owntube/youtube/clients";
 import { createEgress } from "@owntube/youtube/egress";
@@ -28,7 +29,7 @@ const log = (line: string) =>
   process.stderr.write(`${new Date().toISOString()} ${line}\n`);
 quietParserErrors(log);
 const poTokens = config.poTokens
-  ? new PoTokenMinter({
+  ? new (config.poBrowser ? BrowserPoTokenMinter : PoTokenMinter)({
       fetch: egress.fetch(sourceAddress),
       userAgent: WEB.userAgent.replace(",gzip(gfe)", ""),
       log,

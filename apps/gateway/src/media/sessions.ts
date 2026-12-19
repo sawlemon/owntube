@@ -407,11 +407,13 @@ export class PlaybackSessions {
       };
       // Bound to the video, as YouTube's own player does for a signed-out visitor.
       const poTokens = this.#poTokens;
-      if (poTokens)
+      if (poTokens) {
+        const visitorData = result.session.visitorData;
         sabr.poToken = {
-          mint: () => poTokens.mint(videoId),
+          mint: () => poTokens.mint(videoId, visitorData),
           report: (token, verdict) => poTokens.report?.(token, verdict),
         };
+      }
     }
     if (sabr) {
       // The SABR server can demand a new player response mid-stream.
