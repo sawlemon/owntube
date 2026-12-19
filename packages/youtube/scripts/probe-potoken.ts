@@ -45,10 +45,10 @@ const minter = new Minter({
 for (const videoId of videos)
   for (let attempt = 1; attempt <= 4; attempt++) {
     let t0 = Date.now();
-    const token = await minter.mint(videoId, session.visitorData);
+    const token = await minter.mintContent(videoId, session.visitorData);
     const playerToken =
       playerBinding === "visitor"
-        ? await minter.mint(session.visitorData, session.visitorData)
+        ? await minter.mintVisitor(session.visitorData)
         : token;
     const mintMs = Date.now() - t0;
     const result = await requestPlayer(

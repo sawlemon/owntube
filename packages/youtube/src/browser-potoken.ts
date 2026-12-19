@@ -53,7 +53,15 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     this.#options = options;
   }
 
-  async mint(binding: string, visitorData?: string): Promise<string> {
+  async mintVisitor(visitorData: string): Promise<string> {
+    return this.#mint(visitorData, visitorData);
+  }
+
+  async mintContent(videoId: string, visitorData?: string): Promise<string> {
+    return this.#mint(videoId, visitorData);
+  }
+
+  async #mint(binding: string, visitorData: string | undefined): Promise<string> {
     if (this.#closed) throw new Error("potoken: browser closed");
     this.#mints++;
     this.#touch();

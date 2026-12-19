@@ -153,11 +153,15 @@ describe("YouTube.playable", () => {
     expect(visitors()).toBe(2);
   });
 
-  it("sends WEB a PO token bound to the video", async () => {
+  it("sends WEB a visitor-bound PO token for the player request", async () => {
     const minted: string[] = [];
     const provider: PoTokenProvider = {
-      mint: async (binding) => {
-        minted.push(binding);
+      mintVisitor: async (binding) => {
+        minted.push(`visitor:${binding}`);
+        return `po-${binding}`;
+      },
+      mintContent: async (binding) => {
+        minted.push(`content:${binding}`);
         return `po-${binding}`;
       },
       close: async () => {},
@@ -176,8 +180,8 @@ describe("YouTube.playable", () => {
     );
     const result = await yt.playable("jNQXAC9IVRw");
     expect(result.identity.name).toBe("WEB");
-    expect(minted).toEqual(["jNQXAC9IVRw"]);
-    expect(poTokens).toEqual({ VISIONOS: undefined, WEB: "po-jNQXAC9IVRw" });
+    expect(minted).toEqual(["visitor:VD1"]);
+    expect(poTokens).toEqual({ VISIONOS: undefined, WEB: "po-VD1" });
   });
 
   it("still asks WEB, without a token, when minting fails", async () => {
@@ -194,7 +198,10 @@ describe("YouTube.playable", () => {
       },
       {
         poTokens: {
-          mint: async () => {
+          mintVisitor: async () => {
+            throw new Error("no browser");
+          },
+          mintContent: async () => {
             throw new Error("no browser");
           },
           close: async () => {},
