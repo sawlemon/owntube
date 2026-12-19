@@ -26,6 +26,14 @@ export function watchHref(
   return `/watch?${params.toString()}`;
 }
 
+/** The official watch page, when OwnTube cannot load a stream. */
+export function youtubeWatchHref(
+  videoId: string,
+  opts?: Parameters<typeof watchHref>[1],
+): string {
+  return `https://www.youtube.com${watchHref(videoId, opts)}`;
+}
+
 /** `/playlist?list=<id>`. */
 export function playlistHref(playlistId: string): string {
   return `/playlist?list=${encodeURIComponent(playlistId)}`;

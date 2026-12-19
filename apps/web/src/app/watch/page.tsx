@@ -358,6 +358,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                 channelName={detail.channelName}
                 channelId={detail.channelId}
                 videoId={detail.videoId}
+                offerYouTubeLink
                 payload={videoPayload}
                 captions={videoCaptions}
                 title={detail.title}

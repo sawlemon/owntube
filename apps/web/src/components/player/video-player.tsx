@@ -16,17 +16,13 @@ import type {
   CaptionTrack,
   VideoPlayerPayload,
 } from "@/components/player/player-payload";
-import {
-  playbackResumeStorageKey,
-  shouldAutoRecoverPlaybackSource,
-  tryOneShotPlaybackRecovery,
-} from "@/components/player/player-recovery";
 import type { SponsorBlockChromeProps } from "@/components/player/player-types";
 import {
   playFromQueue,
   readWatchQueue,
   type WatchQueueItem,
 } from "@/components/player/watch-queue";
+import { Button } from "@/components/ui/button";
 import { useWatchCinema } from "@/components/watch/watch-cinema-context";
 import {
   mergeScrubPreview,
@@ -48,7 +44,7 @@ import {
 import type { SponsorBlockPrefs } from "@/lib/sponsorblock-prefs";
 import { cn } from "@/lib/utils";
 import type { VideoChapter } from "@/lib/video-chapters";
-import { watchHref } from "@/lib/yt-routes";
+import { watchHref, youtubeWatchHref } from "@/lib/yt-routes";
 import type { VideoHeatmap, VideoStoryboard } from "@/server/catalog/types";
 import { trpc } from "@/trpc/react";
 
@@ -113,6 +109,8 @@ export type VideoPlayerProps = {
   sponsorBlockPrefs?: SponsorBlockPrefs;
   /** Active live HLS broadcast — live chrome, no SponsorBlock/scrub preview. */
   isLive?: boolean;
+  /** Offer the official video link when playback fails on the regular watch page. */
+  offerYouTubeLink?: boolean;
 };
 
 /* ------------------------------- Top level ------------------------------- */
@@ -147,6 +145,7 @@ export function VideoPlayer({
   cinema,
   sponsorBlockPrefs: sponsorBlockPrefsProp,
   isLive = false,
+  offerYouTubeLink = false,
 }: VideoPlayerProps) {
   const playerMediaRootRef = useRef<HTMLDivElement>(null);
   // Autoplay on the full watch page only (never in the mini player or Shorts,
@@ -238,9 +237,9 @@ export function VideoPlayer({
     resolvedDefaultQuality,
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [resumeSeekSeconds, setResumeSeekSeconds] = useState<
-    number | undefined
-  >(undefined);
+  const [failure, setFailure] = useState<{ src: string; at?: number } | null>(
+    null,
+  );
   const [splitVolume, setSplitVolume] = useState(() => {
     if (typeof restoredVolume === "number" && Number.isFinite(restoredVolume)) {
       return Math.min(1, Math.max(0, restoredVolume));
@@ -330,26 +329,9 @@ export function VideoPlayer({
     return () => window.clearTimeout(t);
   }, [nextCountdown, nextUp, autoplayNext, playNext]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (typeof startAtSeconds === "number" && Number.isFinite(startAtSeconds)) {
-      return;
-    }
-    try {
-      const raw = window.sessionStorage.getItem(playbackResumeStorageKey());
-      if (!raw) return;
-      window.sessionStorage.removeItem(playbackResumeStorageKey());
-      const parsed = Number.parseInt(raw, 10);
-      if (Number.isFinite(parsed) && parsed >= 0) {
-        setResumeSeekSeconds(parsed);
-      }
-    } catch {}
-  }, [startAtSeconds]);
-
-  // A new source starts at its own beginning with the menu closed.
+  // A new source starts with the menu closed.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new payload only.
   useEffect(() => {
-    setResumeSeekSeconds(undefined);
     setSettingsOpen(false);
   }, [effectivePayload]);
 
@@ -360,24 +342,20 @@ export function VideoPlayer({
 
   const active = { kind: "hls" as const, src: effectivePayload.src };
 
-  const effectiveStartAt =
-    typeof resumeSeekSeconds === "number" ? resumeSeekSeconds : startAtSeconds;
-
   const handlePlaybackError = useCallback(() => {
-    // A broken short must never reload the whole /shorts page: the full-page
-    // location.assign recovery would refetch the feed, drop scroll position and
-    // re-buffer (often re-failing into a reload loop). Skip the hard recovery
-    // and just advance to the next short, skipping the unplayable one.
     if (shortsMode) {
       onEndedExternal?.();
       return;
     }
-
-    const src = active.src;
-    if (src && shouldAutoRecoverPlaybackSource(src)) {
-      tryOneShotPlaybackRecovery(src.split("?")[0] ?? src, videoId);
-    }
-  }, [active.src, onEndedExternal, shortsMode, videoId]);
+    const at = playerMediaRootRef.current?.querySelector("video")?.currentTime;
+    setFailure({
+      src: active.src,
+      at:
+        !isLive && at != null && Number.isFinite(at) && at > 0.5
+          ? Math.floor(at)
+          : startAtSeconds,
+    });
+  }, [active.src, isLive, onEndedExternal, shortsMode, startAtSeconds]);
 
   const playNextNow = useCallback(() => {
     if (nextUp) playNext(nextUp);
@@ -418,7 +396,32 @@ export function VideoPlayer({
           shortsMode ? "h-full min-h-0" : undefined,
         )}
       >
-        {isLive ? (
+        {failure?.src === active.src ? (
+          <div className="flex aspect-video items-center justify-center bg-black px-3 text-center text-white">
+            <div className="space-y-2">
+              <output className="block text-sm font-medium">
+                OwnTube couldn&apos;t load this stream.
+              </output>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button size="sm" asChild>
+                  {/* Get a fresh signed source only when the viewer asks. */}
+                  <a
+                    href={`${offerYouTubeLink ? "" : "/kids"}${watchHref(videoId, { t: failure.at })}`}
+                  >
+                    Try again
+                  </a>
+                </Button>
+                {offerYouTubeLink ? (
+                  <Button size="sm" variant="secondary" asChild>
+                    <a href={youtubeWatchHref(videoId, { t: failure.at })}>
+                      Watch on YouTube
+                    </a>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : isLive ? (
           <LiveBlock
             {...sponsorChromeProps}
             captions={captions}
@@ -430,7 +433,7 @@ export function VideoPlayer({
             settingsOpen={settingsOpen}
             onSettingsOpenChange={setSettingsOpen}
             chapters={chapters}
-            startAtSeconds={effectiveStartAt}
+            startAtSeconds={startAtSeconds}
             cinemaMode={cinemaMode}
             onExitCinema={exitCinema}
             onToggleCinema={toggleCinema}
@@ -465,7 +468,7 @@ export function VideoPlayer({
             settingsOpen={settingsOpen}
             onSettingsOpenChange={setSettingsOpen}
             chapters={chapters}
-            startAtSeconds={effectiveStartAt}
+            startAtSeconds={startAtSeconds}
             cinemaMode={cinemaMode}
             onExitCinema={exitCinema}
             onToggleCinema={toggleCinema}
