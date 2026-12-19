@@ -251,14 +251,14 @@ export class YouTube {
       if (now - entry.at >= REUSE.played) this.#answers.delete(id);
   }
 
-  /** WEB's player PO token, bound to the video and the session's visitor. */
+  /** WEB's player PO token, bound to the visitor identity (not the video). */
   async #playerPoToken(
     videoId: string,
     visitorData: string,
   ): Promise<string | undefined> {
     if (!this.#poTokens) return undefined;
     try {
-      return await this.#poTokens.mint(videoId, visitorData);
+      return await this.#poTokens.mintVisitor(visitorData);
     } catch (error) {
       this.#log(`po token for ${videoId} failed: ${(error as Error).message}`);
       return undefined;

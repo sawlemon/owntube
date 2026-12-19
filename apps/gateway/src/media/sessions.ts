@@ -410,7 +410,7 @@ export class PlaybackSessions {
       if (poTokens) {
         const visitorData = result.session.visitorData;
         sabr.poToken = {
-          mint: () => poTokens.mint(videoId, visitorData),
+          mint: () => poTokens.mintContent(videoId, visitorData),
           report: (token, verdict) => poTokens.report?.(token, verdict),
         };
       }

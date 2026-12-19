@@ -5,12 +5,15 @@ import { JSDOM } from "jsdom";
 
 /**
  * Mints PO tokens: proof to YouTube that BotGuard vouches for a request.
- * WEB needs one bound to the video for its player request and for SABR
- * (2026-12-02: without one, SABR sends about a minute of video, then status 3).
+ * WEB needs a visitor-bound token for the player request and a video/content-
+ * bound token for SABR (2026-12-02: without one, SABR sends about a minute of
+ * video, then status 3).
  */
 export interface PoTokenProvider {
-  /** A token bound to `binding` (the video id for WEB's player request and SABR). */
-  mint(binding: string, visitorData?: string): Promise<string>;
+  /** Visitor-bound token for WEB `/player` serviceIntegrityDimensions.poToken. */
+  mintVisitor(visitorData: string): Promise<string>;
+  /** Content-bound token for SABR/streaming, bound to the video id. */
+  mintContent(videoId: string, visitorData?: string): Promise<string>;
   /**
    * YouTube's verdict on a token (SABR's first protection status: 1 taken,
    * anything else turned down, and any later 3). A turned-down token's
@@ -69,7 +72,15 @@ export class PoTokenMinter implements PoTokenProvider {
     this.#now = options.now ?? Date.now;
   }
 
-  async mint(binding: string, _visitorData?: string): Promise<string> {
+  async mintVisitor(visitorData: string): Promise<string> {
+    return this.#mint(visitorData);
+  }
+
+  async mintContent(videoId: string, _visitorData?: string): Promise<string> {
+    return this.#mint(videoId);
+  }
+
+  async #mint(binding: string): Promise<string> {
     const m = await this.#minter();
     const token = await m.mint(binding);
     if (m.issued.size >= 1000) m.issued.clear();
