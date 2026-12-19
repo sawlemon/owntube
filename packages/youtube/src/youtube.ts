@@ -92,13 +92,20 @@ export class YouTube {
   ): Promise<PlayerResult & { session: YouTubeSession }> {
     const session = await this.#pool.session();
     const player = identity.deciphers ? await this.#pool.player() : undefined;
+    const { poToken: givenPoToken, ...rest } = options;
+    const poToken =
+      givenPoToken ??
+      (identity.name === WEB.name
+        ? await this.#playerPoToken(videoId, session.visitorData)
+        : undefined);
     const result = await requestPlayer(
       {
+        ...rest,
         videoId,
         identity,
         visitorData: session.visitorData,
         player,
-        ...options,
+        ...(poToken ? { poToken } : {}),
       },
       session.fetch,
     );
@@ -187,10 +194,7 @@ export class YouTube {
       first.unplayable?.kind !== "unavailable"
     )
       return first;
-    const fallback = await this.player(videoId, WEB, {
-      ...options,
-      ...(await this.#playerPoToken(videoId)),
-    });
+    const fallback = await this.player(videoId, WEB, options);
     const kind = fallback.unplayable?.kind;
     if (!kind || kind === "bot-check" || kind === "login-required")
       return fallback;
@@ -247,14 +251,17 @@ export class YouTube {
       if (now - entry.at >= REUSE.played) this.#answers.delete(id);
   }
 
-  /** WEB's player PO token, bound to the video; none when minting fails (the request goes out without). */
-  async #playerPoToken(videoId: string): Promise<{ poToken?: string }> {
-    if (!this.#poTokens) return {};
+  /** WEB's player PO token, bound to the video and the session's visitor. */
+  async #playerPoToken(
+    videoId: string,
+    visitorData: string,
+  ): Promise<string | undefined> {
+    if (!this.#poTokens) return undefined;
     try {
-      return { poToken: await this.#poTokens.mint(videoId) };
+      return await this.#poTokens.mint(videoId, visitorData);
     } catch (error) {
       this.#log(`po token for ${videoId} failed: ${(error as Error).message}`);
-      return {};
+      return undefined;
     }
   }
 

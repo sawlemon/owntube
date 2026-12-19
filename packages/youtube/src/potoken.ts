@@ -10,7 +10,7 @@ import { JSDOM } from "jsdom";
  */
 export interface PoTokenProvider {
   /** A token bound to `binding` (the video id for WEB's player request and SABR). */
-  mint(binding: string): Promise<string>;
+  mint(binding: string, visitorData?: string): Promise<string>;
   /**
    * YouTube's verdict on a token (SABR's first protection status: 1 taken,
    * anything else turned down, and any later 3). A turned-down token's
@@ -69,7 +69,7 @@ export class PoTokenMinter implements PoTokenProvider {
     this.#now = options.now ?? Date.now;
   }
 
-  async mint(binding: string): Promise<string> {
+  async mint(binding: string, _visitorData?: string): Promise<string> {
     const m = await this.#minter();
     const token = await m.mint(binding);
     if (m.issued.size >= 1000) m.issued.clear();
@@ -176,23 +176,13 @@ export class PoTokenMinter implements PoTokenProvider {
         Parameters<BotGuardClient["snapshot"]>[0]["webPoSignalOutput"]
       > = [];
       const botguardResponse = await client.snapshot({ webPoSignalOutput });
-      const it = await fetch(buildURL("GenerateIT", true), {
-        method: "POST",
-        headers: {
-          "content-type": "application/json+protobuf",
-          "x-goog-api-key": GOOG_API_KEY,
-          "x-user-agent": "grpc-web-javascript/0.1",
-          "user-agent": userAgent,
-        },
-        body: JSON.stringify([REQUEST_KEY, botguardResponse]),
-      });
-      if (!it.ok) throw new Error(`potoken: GenerateIT ${it.status}`);
-      const [integrityToken, estimatedTtlSecs] = (await it.json()) as [
-        string,
-        number?,
-      ];
-      if (typeof integrityToken !== "string")
-        throw new Error("potoken: no integrity token");
+      const integrity = await fetchShortIntegrityToken(
+        fetch,
+        userAgent,
+        botguardResponse,
+      );
+      const integrityToken = integrity.integrityToken;
+      const estimatedTtlSecs = integrity.estimatedTtlSecs;
       // What bgutils' WebPoMinter does, across JSDOM's realm: BotGuard's
       // functions and byte arrays belong to the window, so `instanceof`
       // checks against this process's Function and Uint8Array fail.
@@ -228,6 +218,70 @@ export class PoTokenMinter implements PoTokenProvider {
       throw error;
     }
   }
+}
+
+/** The page's `EVENT_ID`, which BotGuard's challenge expects in `yt.config_`. */
+export function homeEventId(html: string): string | undefined {
+  return /"EVENT_ID"\s*:\s*"([A-Za-z0-9_-]+)"/.exec(html)?.[1];
+}
+
+/**
+ * YouTube answers GenerateIT with two integrity-token sizes as of
+ * 2026-12-03; only the shorter one is accepted (the long one starts on hold
+ * and gets "attestation required" minutes in). Ask again until both sizes
+ * have been seen and keep the shorter; if every answer is the same size,
+ * keep the first.
+ */
+export async function fetchShortIntegrityToken(
+  fetch: typeof globalThis.fetch,
+  userAgent: string,
+  botguardResponse: string,
+  timeoutMs = 25_000,
+): Promise<{ integrityToken: string; estimatedTtlSecs?: number }> {
+  const ask = async () => {
+    const res = await fetch(buildURL("GenerateIT", true), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json+protobuf",
+        "x-goog-api-key": GOOG_API_KEY,
+        "x-user-agent": "grpc-web-javascript/0.1",
+        "user-agent": userAgent,
+      },
+      body: JSON.stringify([REQUEST_KEY, botguardResponse]),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`potoken: GenerateIT ${res.status}`);
+    const [integrityToken, estimatedTtlSecs] = (await res.json()) as [
+      string,
+      number?,
+    ];
+    if (typeof integrityToken !== "string" || !integrityToken)
+      throw new Error("potoken: missing integrity token");
+    return {
+      integrityToken,
+      ...(typeof estimatedTtlSecs === "number" ? { estimatedTtlSecs } : {}),
+    };
+  };
+  const first = await ask();
+  const firstSize = integrityTokenBytes(first.integrityToken);
+  if (firstSize === 0) return first;
+  for (let attempt = 1; attempt < 16; attempt++) {
+    let next: { integrityToken: string; estimatedTtlSecs?: number };
+    try {
+      next = await ask();
+    } catch {
+      return first;
+    }
+    const size = integrityTokenBytes(next.integrityToken);
+    if (size !== 0 && size !== firstSize)
+      return size < firstSize ? next : first;
+  }
+  return first;
+}
+
+function integrityTokenBytes(token: string): number {
+  const b64 = token.replace(/-/g, "+").replace(/_/g, "/").replace(/\./g, "=");
+  return Buffer.from(b64, "base64").length;
 }
 
 /** The page config the home page sets first (`ytcfg.set({...})`). */

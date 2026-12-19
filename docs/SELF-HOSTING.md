@@ -131,6 +131,7 @@ Unset or empty means the default.
 | `GATEWAY_PROXY_URL` | — | Outbound proxy for all YouTube traffic |
 | `GATEWAY_IMAGE_CACHE_MAX_BYTES` | 1 GiB | Image cache size kept by the hourly prune |
 | `GATEWAY_PO_TOKENS` | `true` | `false` turns off PO tokens (BotGuard in JSDOM, no browser); without them WEB playback stops after about a minute |
+| `GATEWAY_PO_BROWSER` | `false` | `true` runs BotGuard in Chromium (Xvfb in the gateway image) rather than JSDOM; requires additional memory, does not bypass a blocked egress IP |
 | `GATEWAY_PLAYBACK_TTL_SEC` | `21600` (6 h) | Set on the **app**: how long a signed playback URL stays valid |
 
 The compose files fix `GATEWAY_CACHE_DIR=/data/cache` inside the container.

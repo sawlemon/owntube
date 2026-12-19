@@ -27,6 +27,11 @@ const configSchema = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
+  /** Real-browser BotGuard in the gateway, enabled only when Chromium is installed. */
+  poBrowser: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
   /**
    * Which address family YouTube traffic leaves over. `auto` follows the
    * host's preference (IPv6 where it has it); on naggon on 2026-11-26 the IPv6
@@ -56,6 +61,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     transport: env.GATEWAY_TRANSPORT || undefined,
     egressFamily: env.GATEWAY_EGRESS_FAMILY || undefined,
     poTokens: env.GATEWAY_PO_TOKENS || undefined,
+    poBrowser: env.GATEWAY_PO_BROWSER || undefined,
     cacheDir: env.GATEWAY_CACHE_DIR || undefined,
     imageCacheMaxBytes: env.GATEWAY_IMAGE_CACHE_MAX_BYTES || undefined,
     proxyUrl: env.GATEWAY_PROXY_URL || undefined,

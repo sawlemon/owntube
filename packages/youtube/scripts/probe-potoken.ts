@@ -11,6 +11,7 @@
 import { SabrStream } from "googlevideo/sabr-stream";
 import { EnabledTrackTypes } from "googlevideo/utils";
 import { Log } from "youtubei.js";
+import { BrowserPoTokenMinter } from "../src/browser-potoken.ts";
 import { WEB } from "../src/clients.ts";
 import { createEgress } from "../src/egress.ts";
 import { requestPlayer } from "../src/player.ts";
@@ -19,8 +20,12 @@ import { sabrEndpoint } from "../src/sabr.ts";
 import { SessionPool } from "../src/session.ts";
 
 Log.setLevel(Log.Level.ERROR);
-const videos = process.argv.slice(2).length
-  ? process.argv.slice(2)
+const flags = process.argv.slice(2);
+const browser =
+  process.env.POTOKEN_BROWSER === "true" || flags.includes("--browser");
+const playerBinding = flags.includes("--player-visitor") ? "visitor" : "video";
+const videos = flags.filter((a) => !a.startsWith("--")).length
+  ? flags.filter((a) => !a.startsWith("--"))
   : ["kvpiERwY4uc", "aqz-KE-bpKQ"];
 const START_MS = 300_000;
 const PULL_MS = 15_000;
@@ -29,7 +34,8 @@ const egress = createEgress();
 const pool = new SessionPool({ egress });
 const session = await pool.session();
 const player = await pool.player();
-const minter = new PoTokenMinter({
+const Minter = browser ? BrowserPoTokenMinter : PoTokenMinter;
+const minter = new Minter({
   fetch: session.fetch,
   userAgent: WEB.userAgent.replace(",gzip(gfe)", ""),
   log: console.log,
@@ -39,7 +45,11 @@ const minter = new PoTokenMinter({
 for (const videoId of videos)
   for (let attempt = 1; attempt <= 4; attempt++) {
     let t0 = Date.now();
-    const token = await minter.mint(videoId);
+    const token = await minter.mint(videoId, session.visitorData);
+    const playerToken =
+      playerBinding === "visitor"
+        ? await minter.mint(session.visitorData, session.visitorData)
+        : token;
     const mintMs = Date.now() - t0;
     const result = await requestPlayer(
       {
@@ -47,7 +57,7 @@ for (const videoId of videos)
         identity: WEB,
         visitorData: session.visitorData,
         player,
-        poToken: token,
+        poToken: playerToken,
       },
       session.fetch,
     );
@@ -107,7 +117,7 @@ for (const videoId of videos)
     clearTimeout(timer);
     minter.report(token, statuses[0] === 1 ? "accepted" : "rejected");
     console.log(
-      `${videoId} (minter try ${attempt}): mint ${mintMs} ms; first statuses ${statuses.slice(0, 5).join(",") || "none"}; ${bytes} B of video from ${START_MS / 1000} s in ${Date.now() - t0} ms`,
+      `${videoId} (minter try ${attempt}, ${browser ? "browser" : "jsdom"}, player ${playerBinding}-bound): mint ${mintMs} ms; first statuses ${statuses.slice(0, 5).join(",") || "none"}; ${bytes} B of video from ${START_MS / 1000} s in ${Date.now() - t0} ms`,
     );
     if (statuses[0] === 1) break;
   }
