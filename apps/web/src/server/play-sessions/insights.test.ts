@@ -53,6 +53,39 @@ describe("computeInsights", () => {
     });
   });
 
+  it("ranks favourites by plays, so a looped song beats a daily video", () => {
+    const t0 = UTC("2026-03-10T10:00:00");
+    const rows: InsightRow[] = [];
+    // A talk watched once a day for five days: 5 plays, 5 sittings.
+    for (let d = 0; d < 5; d++) rows.push(play({ startedAtMs: t0 + d * DAY }));
+    // A song looped in clusters on three days: 10 plays, 3 sittings. Each
+    // replay folds into its cluster's sitting, yet it is the most-played
+    // video and must top the chart.
+    const song = (startedAtMs: number) =>
+      play({
+        videoId: "song",
+        videoTitle: "A song on loop",
+        startedAtMs,
+      });
+    for (const base of [t0, t0 + DAY, t0 + 2 * DAY]) {
+      rows.push(song(base + 60 * MIN));
+      rows.push(song(base + 70 * MIN));
+      rows.push(song(base + 80 * MIN));
+    }
+    rows.push(song(t0 + 2 * DAY + 90 * MIN));
+    const out = computeInsights(rows, { timeZone: "UTC", nowMs: NOW });
+    expect(out.favourites[0]).toMatchObject({
+      videoId: "song",
+      plays: 10,
+      sittings: 3,
+    });
+    expect(out.favourites[1]).toMatchObject({
+      videoId: "vid-a",
+      plays: 5,
+      sittings: 5,
+    });
+  });
+
   it("buckets sittings by local weekday and hour (Asia/Kolkata, UTC+5:30)", () => {
     // Tue 2026-03-10 20:00 UTC is Wed 01:30 in Kolkata.
     const at = UTC("2026-03-10T20:00:00");

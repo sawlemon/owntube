@@ -122,7 +122,7 @@ function Panel({ tab, data }: { tab: TabId; data: Insights }) {
           </Section>
           <Section
             title="Your favourites"
-            hint="Videos you keep coming back to, most visits first."
+            hint="Videos you keep coming back to, most plays first."
           >
             <FavouritesList items={data.favourites} />
           </Section>

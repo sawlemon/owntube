@@ -130,7 +130,14 @@ export type Insights = {
     videoId: string;
     title: string;
     channelName: string | null;
+    /** Sittings (plays under 30 min apart folded): the return rhythm. */
     sittings: number;
+    /**
+     * Raw plays. The chart ranks and counts by plays, not sittings: a song
+     * looped many times in an evening folds into few sittings, and ranking
+     * by sittings alone kept the most-played recent song off the chart.
+     */
+    plays: number;
     medianGapDays: number;
     lastDate: string;
     music: boolean;
@@ -350,6 +357,7 @@ export function computeInsights(
     title: string;
     channelName: string | null;
     music: boolean;
+    plays: number;
     sits: Sit[];
   };
   const videos: VideoInfo[] = [];
@@ -367,6 +375,7 @@ export function computeInsights(
       title,
       channelName,
       music: looksLikeMusic(title, channelName ?? ""),
+      plays: list.length,
       sits: sittingsWithRepeats(list),
     });
   }
@@ -461,7 +470,11 @@ export function computeInsights(
     }
   }
 
-  // Favourites: videos come back to, most sittings first.
+  // Favourites: videos come back to, most plays first (then sittings).
+  // Plays, not sittings, decide the ranking: looped plays of a song within
+  // one evening are real, repeated listening, and folding them away hid
+  // the most-played song below old one-a-day videos. Sittings still gate
+  // the list (>= 2) and carry the return rhythm.
   const favourites = videos
     .filter((v) => v.sits.length >= 2)
     .map((v) => {
@@ -476,13 +489,17 @@ export function computeInsights(
         title: v.title,
         channelName: v.channelName,
         sittings: v.sits.length,
+        plays: v.plays,
         medianGapDays: round(median(gaps)),
         lastMs,
         lastDate: clock.at(lastMs).date,
         music: v.music,
       };
     })
-    .sort((a, b) => b.sittings - a.sittings || b.lastMs - a.lastMs)
+    .sort(
+      (a, b) =>
+        b.plays - a.plays || b.sittings - a.sittings || b.lastMs - a.lastMs,
+    )
     .slice(0, FAVOURITES_MAX)
     .map(({ lastMs: _lastMs, ...f }) => f);
 

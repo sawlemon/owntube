@@ -30,8 +30,8 @@ export function FavouritesList({ items }: { items: Insights["favourites"] }) {
             title: f.title,
             rows: [
               {
-                label: "Views",
-                value: num(f.sittings),
+                label: "Plays",
+                value: num(f.plays),
                 colour: f.music ? PALETTE.songs : PALETTE.other,
               },
               {
@@ -69,7 +69,7 @@ export function FavouritesList({ items }: { items: Insights["favourites"] }) {
             </p>
           </div>
           <span className="shrink-0 pt-0.5 text-sm font-medium tabular-nums">
-            {f.sittings}×
+            {f.plays}×
           </span>
         </li>
       ))}
