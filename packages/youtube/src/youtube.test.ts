@@ -34,7 +34,7 @@ function youtube(
     loadPlayer: async () => new Player("p", 1),
   });
   return {
-    yt: new YouTube(pool, { paceMs: 0, ...options }),
+    yt: new YouTube(pool, { paceMs: 0, validateIdentity: false, ...options }),
     asked,
     poTokens,
     visitors: () => visitor,
@@ -185,6 +185,31 @@ describe("YouTube.playable", () => {
     expect(result.unplayable).toBeNull();
     expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
     expect(visitors()).toBe(3);
+  });
+
+  it("validates a new identity before asking, discarding held ones", async () => {
+    const held = {
+      playabilityStatus: {
+        status: "LOGIN_REQUIRED",
+        reason: "Sign in to confirm you're not a bot",
+      },
+    };
+    const { yt, asked, visitors } = youtube(
+      { VISIONOS: [held, ok, ok, ok] },
+      { validateIdentity: true },
+    );
+
+    const result = await yt.playable("valid111111");
+
+    // Validation on VD1 (held, discarded), validation on VD2, then the ask.
+    expect(result.unplayable).toBeNull();
+    expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
+    expect(visitors()).toBe(2);
+
+    // The validated identity is reused: the next ask validates nothing.
+    await yt.playable("valid222222");
+    expect(asked).toHaveLength(4);
+    expect(visitors()).toBe(2);
   });
 
   it("returns a continuing session refusal after three identities", async () => {
@@ -433,7 +458,7 @@ describe("YouTube.playable sharing", () => {
         createVisitorData: async () => `VD${++sessions}`,
         loadPlayer: async () => new Player("p", 1),
       }),
-      { log: (line) => lines.push(line) },
+      { log: (line) => lines.push(line), validateIdentity: false },
     );
     const result = await yt.playable("rrrrrrrrrrr");
     expect(result.unplayable).toBeNull();

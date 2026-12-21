@@ -22,6 +22,13 @@ export interface YouTubeOptions {
    * spread out instead. Same-video callers still share one ask.
    */
   paceMs?: number;
+  /**
+   * Pre-validate each new session identity with one player request before
+   * a real ask uses it (default true). YouTube holds most new identities;
+   * discarding held ones at validation keeps user asks from burning their
+   * draws on them. Tests that script exact ask sequences turn this off.
+   */
+  validateIdentity?: boolean;
 }
 
 type Playable = PlayerResult & { session: YouTubeSession };
@@ -59,6 +66,9 @@ const WALL = { strikes: 3, firstMs: 120_000, maxMs: 15 * 60_000 };
 /** Visitor identities one ask may draw while YouTube holds new ones. */
 const MAX_IDENTITIES = 3;
 
+/** A reliably playable video used to test whether an identity is on hold. */
+const VALIDATION_VIDEO_ID = "dQw4w9WgXcQ";
+
 /**
  * Keep youtubei.js to errors. Its parser warns, with the whole node dumped, on
  * every renderer YouTube ships ahead of the library (ButtonView where it
@@ -79,7 +89,10 @@ export class YouTube {
   readonly #log: (line: string) => void;
   readonly #now: () => number;
   readonly #paceMs: number;
+  readonly #validateIdentity: boolean;
   #nextAskAt = 0;
+  /** Session id that last passed identity validation (or played a video). */
+  #validatedSessionId: string | undefined;
   #innertube: { sessionId: string; yt: Promise<Innertube> } | undefined;
   /** New upstream asks are serialized through this chain (see `playable`). */
   #askChain: Promise<unknown> = Promise.resolve();
@@ -98,6 +111,7 @@ export class YouTube {
     this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
     this.#paceMs = options.paceMs ?? 150;
+    this.#validateIdentity = options.validateIdentity ?? true;
   }
 
   /** Reserves the next player-request slot, `paceMs` after the previous one. */
@@ -227,6 +241,7 @@ export class YouTube {
     videoId: string,
     options: { reloadToken?: string },
   ): Promise<Playable> {
+    await this.#ensureIdentity();
     let answer = await this.#askOnce(videoId, options);
     for (
       let attempt = 1;
@@ -240,7 +255,36 @@ export class YouTube {
       answer = await this.#askOnce(videoId, options);
     }
     if (refusesSession(answer.unplayable)) this.#pool.retire(answer.session);
+    if (answer.unplayable === null)
+      this.#validatedSessionId = answer.session.id;
     return answer;
+  }
+
+  /**
+   * Makes sure the pool's current identity is not one YouTube is holding,
+   * before a real ask spends its draws on it. One player request for a
+   * reliably playable video: a session refusal (bot check, sign-in wall)
+   * retires the identity and draws the next, up to `MAX_IDENTITIES`. Any
+   * other answer — played, or refused about the video — accepts the
+   * identity. Runs inside the serialized ask chain, so draws are paced
+   * like asks. When every draw is held the ask proceeds anyway with a
+   * fresh identity; the wall still bounds the damage.
+   */
+  async #ensureIdentity(): Promise<void> {
+    if (!this.#validateIdentity) return;
+    for (let draw = 0; draw < MAX_IDENTITIES; draw++) {
+      const session = await this.#pool.session();
+      if (session.id === this.#validatedSessionId) return;
+      const check = await this.player(VALIDATION_VIDEO_ID, VISIONOS);
+      if (!refusesSession(check.unplayable)) {
+        this.#validatedSessionId = check.session.id;
+        return;
+      }
+      this.#log(
+        `youtube identity refused on validation (${check.unplayable?.reason}); drawing another`,
+      );
+      this.#pool.retire(check.session);
+    }
   }
 
   async #askOnce(
