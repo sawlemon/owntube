@@ -161,7 +161,33 @@ describe("YouTube.playable", () => {
     expect(visitors()).toBe(2);
   });
 
-  it("returns a continuing session refusal after one fresh retry", async () => {
+  it("draws fresh identities until one plays, then returns the refusal", async () => {
+    const { yt, asked, visitors } = youtube({
+      VISIONOS: [
+        {
+          playabilityStatus: {
+            status: "LOGIN_REQUIRED",
+            reason: "Sign in to confirm you're not a bot",
+          },
+        },
+        {
+          playabilityStatus: {
+            status: "LOGIN_REQUIRED",
+            reason: "Sign in to confirm you're not a bot",
+          },
+        },
+        ok,
+      ],
+    });
+
+    const result = await yt.playable("xxxxxxxxxxx");
+
+    expect(result.unplayable).toBeNull();
+    expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
+    expect(visitors()).toBe(3);
+  });
+
+  it("returns a continuing session refusal after three identities", async () => {
     const { yt, asked, visitors } = youtube({
       VISIONOS: {
         playabilityStatus: {
@@ -174,8 +200,8 @@ describe("YouTube.playable", () => {
     expect((await yt.playable("xxxxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toEqual(["VISIONOS", "VISIONOS"]);
-    expect(visitors()).toBe(2);
+    expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
+    expect(visitors()).toBe(3);
   });
 
   it("sends WEB a visitor-bound PO token for the player request", async () => {
@@ -276,15 +302,15 @@ describe("YouTube.playable sharing", () => {
   it("keeps a bot-check answer for 60 s instead of re-asking at once", async () => {
     let now = 0;
     const { yt, asked } = youtube({ VISIONOS: botCheck }, { now: () => now });
-    // One ask plus its fresh-session retry.
+    // One ask, drawing three identities before it counts.
     await yt.playable("botcheck111");
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(3);
     now = 30_000;
     await yt.playable("botcheck111");
-    expect(asked).toHaveLength(2);
+    expect(asked).toHaveLength(3);
     now = 70_000;
     await yt.playable("botcheck111");
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(6);
   });
 
   it("spaces upstream player asks by paceMs", async () => {
@@ -334,22 +360,22 @@ describe("YouTube.playable sharing", () => {
       now: () => now,
       log: (line) => lines.push(line),
     });
-    // Each refusal is asked again once, on a new session, before it counts.
+    // Each refusal draws three identities before it counts.
     for (const id of ["v1xxxxxxxxx", "v2xxxxxxxxx", "v3xxxxxxxxx"])
       await yt.playable(id);
-    expect(asked).toHaveLength(6);
-    // Each video got one fresh-session retry; then the wall pauses all asking.
+    expect(asked).toHaveLength(9);
+    // Then the wall pauses all asking.
     expect((await yt.playable("v4xxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toHaveLength(6);
-    // After the pause one request and its retry pause again, for twice as long.
+    expect(asked).toHaveLength(9);
+    // After the pause one request pauses again, for twice as long.
     now = 121_000;
     await yt.playable("v5xxxxxxxxx");
-    expect(asked).toHaveLength(8);
+    expect(asked).toHaveLength(12);
     now = 121_000 + 239_000;
     await yt.playable("v6xxxxxxxxx");
-    expect(asked).toHaveLength(8);
+    expect(asked).toHaveLength(12);
     expect(lines.filter((l) => l.includes("not asking"))).toEqual([
       expect.stringContaining("not asking for 120 s"),
       expect.stringContaining("not asking for 240 s"),
@@ -363,7 +389,7 @@ describe("YouTube.playable sharing", () => {
     expect((await yt.playable("v9xxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toHaveLength(13);
+    expect(asked).toHaveLength(19);
   });
 
   it("serializes concurrent asks so a burst cannot trip the wall at once", async () => {
@@ -375,9 +401,9 @@ describe("YouTube.playable sharing", () => {
       yt.playable("burst333333"),
       yt.playable("burst444444"),
     ]);
-    // Three asks (each with its fresh-session retry) trip the wall; the
+    // Three asks (each drawing three identities) trip the wall; the
     // fourth, queued behind them, gets the wall's answer without asking.
-    expect(asked).toHaveLength(6);
+    expect(asked).toHaveLength(9);
     expect(results.every((r) => r.unplayable?.kind === "bot-check")).toBe(true);
   });
 
