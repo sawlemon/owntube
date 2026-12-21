@@ -39,6 +39,7 @@ const youtube = new YouTube(
   new SessionPool({
     egress,
     addresses: { next: () => sourceAddress, flag: () => {} },
+    log,
   }),
   { ...(poTokens ? { poTokens } : {}), log },
 );

@@ -22,6 +22,10 @@ export function refusesSession(u: Unplayable | null): boolean {
   if (!u) return false;
   return (
     u.kind === "bot-check" ||
+    // A bare "sign in" wall is the same distrust of this anonymous session:
+    // it must count towards session replacement and the asking pause, or
+    // every safeguard keyed on this misses it (seen live 2026-12-21).
+    u.kind === "login-required" ||
     (u.kind === "unplayable" && /try again later/i.test(u.reason))
   );
 }

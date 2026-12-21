@@ -133,6 +133,27 @@ describe("SessionPool", () => {
     expect((await p.session()).visitorData).toBe("VD");
   });
 
+  it("replaces a session whose player-call budget is spent, without flagging its address", async () => {
+    const flagged: Array<string | undefined> = [];
+    const addresses: AddressPolicy = {
+      next: () => "2001:db8::1",
+      flag: (a) => flagged.push(a),
+    };
+    const lines: string[] = [];
+    const { p } = pool({
+      maxPlayerCalls: 2,
+      addresses,
+      log: (l) => lines.push(l),
+    });
+    const first = await p.session();
+    p.report(first, null);
+    expect(await p.session()).toBe(first);
+    p.report(first, null);
+    expect(flagged).toEqual([]);
+    expect(lines).toEqual([expect.stringContaining("identity budget")]);
+    expect(await p.session()).not.toBe(first);
+  });
+
   it("reloads the player JS when it is too old", async () => {
     const { p, advance } = pool({ playerMaxAgeMs: 100 });
     const first = await p.player();

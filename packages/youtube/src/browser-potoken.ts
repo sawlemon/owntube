@@ -11,6 +11,8 @@ import {
 const HOME = "https://www.youtube.com/";
 const TIMEOUT_MS = 25_000;
 const IDLE_CLOSE_MS = 10 * 60_000;
+/** At most one forced browser-session refresh per verdict (TypeType's 30 s). */
+const FORCED_REFRESH_COOLDOWN_MS = 30_000;
 
 type Session = {
   page: Page;
@@ -46,6 +48,7 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
   #retired: Session[] = [];
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #mints = 0;
+  #lastForcedRefreshAt = 0;
   #closed = false;
   readonly #options: PoTokenMinterOptions;
 
@@ -61,7 +64,10 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     return this.#mint(videoId, visitorData);
   }
 
-  async #mint(binding: string, visitorData: string | undefined): Promise<string> {
+  async #mint(
+    binding: string,
+    visitorData: string | undefined,
+  ): Promise<string> {
     if (this.#closed) throw new Error("potoken: browser closed");
     this.#mints++;
     this.#touch();
@@ -92,6 +98,14 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     if (!session?.issued.has(token)) return;
     if (verdict === "accepted") session.trusted = true;
     else if (verdict === "rejected" || !session.trusted) {
+      const now = Date.now();
+      if (now - this.#lastForcedRefreshAt < FORCED_REFRESH_COOLDOWN_MS) {
+        this.#options.log?.(
+          `po token: browser token ${verdict}; keeping browser session (refresh cooldown)`,
+        );
+        return;
+      }
+      this.#lastForcedRefreshAt = now;
       this.#options.log?.(
         `po token: browser token ${verdict}; refreshing browser session`,
       );

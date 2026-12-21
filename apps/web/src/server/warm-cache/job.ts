@@ -45,8 +45,12 @@ import { warmVideo } from "@/server/warm-cache/warm-video";
  * metadata, the likely-next videos, then every user's home feed.
  */
 
-const WARM_BATCH = 5;
-const WARM_BATCH_PAUSE_MS = 80;
+// Small batches, long pauses: a warm cycle asks YouTube for hundreds of
+// pages from one address, and bursty parallelism is what gets an address
+// bot-checked (TypeType and Invidious companion ask request-by-request
+// behind 30 min-1 h caches, never in bursts).
+const WARM_BATCH = 2;
+const WARM_BATCH_PAUSE_MS = 600;
 
 // `||`, not `??`: compose passes unset settings through as empty strings.
 const region = (process.env.OWNTUBE_WARM_REGION?.trim() || "US").toUpperCase();
@@ -281,11 +285,11 @@ async function warmChannelPages(channelIds: string[]): Promise<boolean> {
     channelIds,
     async (channelId) => {
       try {
-        // Refresh: the subscriptions feed reads these pages cache-only.
-        const page = await fetchChannelPage(
-          { channelId },
-          { cache: "refresh" },
-        );
+        // Normal mode: the subscriptions feed reads these pages cache-only,
+        // and the gateway entry (30 min fresh, stale-on-failure) is renewed
+        // here only once stale. Forcing a refresh every 15 min cycle asked
+        // YouTube for every page twice as often for no fresher feed.
+        const page = await fetchChannelPage({ channelId });
         return { skipped: page.videos.length === 0 };
       } catch (error) {
         if (
