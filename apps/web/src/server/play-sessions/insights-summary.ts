@@ -159,7 +159,7 @@ export function buildSummaryPrompt(
   const gaps = insights.rewatchGaps;
   const favourites = insights.favourites.slice(0, TOP_TITLES).map((f) => {
     const by = f.channelName ? ` by ${clean(f.channelName)}` : "";
-    return `- "${clean(f.title)}"${by}: ${f.sittings} views, back every ${f.medianGapDays} days${f.music ? ", a song" : ""}`;
+    return `- "${clean(f.title)}"${by}: ${f.plays} plays, back every ${f.medianGapDays} days${f.music ? ", a song" : ""}`;
   });
   const channels = insights.channels
     .slice(0, TOP_CHANNELS)
