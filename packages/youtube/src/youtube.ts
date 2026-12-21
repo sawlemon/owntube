@@ -56,6 +56,9 @@ const REUSE = {
  */
 const WALL = { strikes: 3, firstMs: 120_000, maxMs: 15 * 60_000 };
 
+/** Visitor identities one ask may draw while YouTube holds new ones. */
+const MAX_IDENTITIES = 3;
+
 /**
  * Keep youtubei.js to errors. Its parser warns, with the whole node dumped, on
  * every renderer YouTube ships ahead of the library (ButtonView where it
@@ -162,7 +165,7 @@ export class YouTube {
    * still in use; `fresh` (new stream URLs) and `reloadToken` always ask.
    * While YouTube keeps refusing OwnTube itself, asking pauses (`WALL`) and
    * the last refusal is the answer. A refusal of the session is asked again
-   * once, on a new session, before it counts (see `#ask`).
+   * on fresh sessions (up to `MAX_IDENTITIES`) before it counts (see `#ask`).
    */
   async playable(
     videoId: string,
@@ -211,23 +214,33 @@ export class YouTube {
   }
 
   /**
-   * `#askOnce`, and once more on a new session when YouTube refused the
-   * session rather than the video (a bot check, "try again later"). A fresh
-   * visitor usually gets through at once; waiting for the pool's strikes
-   * failed the next viewers too (2026-12-03: three refused watch pages in
-   * 40 s, then the pause, before playback came back).
+   * `#askOnce`, and again on fresh sessions while YouTube refuses the
+   * session rather than the video (a bot check, "try again later"), up to
+   * `MAX_IDENTITIES` identities. YouTube puts most new visitor identities
+   * on hold (TypeType measured this 2026-12-07; seen live again 2026-12-21:
+   * one identity refused three videos in a row, the next played all of
+   * them), so one fresh retry often draws another held identity and gives
+   * up. Each refused identity is retired, including the last, so the next
+   * ask starts from an untested one instead of a known-refused one.
    */
   async #ask(
     videoId: string,
     options: { reloadToken?: string },
   ): Promise<Playable> {
-    const answer = await this.#askOnce(videoId, options);
-    if (!refusesSession(answer.unplayable)) return answer;
-    this.#log(
-      `youtube refused session for ${videoId} (${answer.unplayable?.reason}); asking again on a new session`,
-    );
-    this.#pool.retire(answer.session);
-    return this.#askOnce(videoId, options);
+    let answer = await this.#askOnce(videoId, options);
+    for (
+      let attempt = 1;
+      attempt < MAX_IDENTITIES && refusesSession(answer.unplayable);
+      attempt++
+    ) {
+      this.#log(
+        `youtube refused session for ${videoId} (${answer.unplayable?.reason}); asking again on a new session`,
+      );
+      this.#pool.retire(answer.session);
+      answer = await this.#askOnce(videoId, options);
+    }
+    if (refusesSession(answer.unplayable)) this.#pool.retire(answer.session);
+    return answer;
   }
 
   async #askOnce(
