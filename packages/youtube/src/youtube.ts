@@ -15,6 +15,13 @@ export interface YouTubeOptions {
   poTokens?: PoTokenProvider;
   log?: (line: string) => void;
   now?: () => number;
+  /**
+   * Minimum spacing between the starts of upstream player requests
+   * (default 150 ms). Bursts of simultaneous asks are what make an address
+   * look like a bot; like TypeType's single-flight sessions, asks are
+   * spread out instead. Same-video callers still share one ask.
+   */
+  paceMs?: number;
 }
 
 type Playable = PlayerResult & { session: YouTubeSession };
@@ -34,6 +41,12 @@ const REUSE = {
   live: 30_000,
   /** A refusal (removed, members-only, a bot check): asked again after this. */
   refused: 90_000,
+  /**
+   * A bot check / sign-in wall for one video while its session is current:
+   * re-asking the same video seconds later only deepens the wall. (Was:
+   * never reused, so every reload and SABR refresh re-asked at once.)
+   */
+  sessionRefused: 60_000,
 };
 
 /**
@@ -41,7 +54,7 @@ const REUSE = {
  * nothing is asked for a while: retrying a wall only deepens it. The pause
  * doubles with each refusal after it, and a played answer ends it.
  */
-const WALL = { strikes: 3, firstMs: 60_000, maxMs: 15 * 60_000 };
+const WALL = { strikes: 3, firstMs: 120_000, maxMs: 15 * 60_000 };
 
 /**
  * Keep youtubei.js to errors. Its parser warns, with the whole node dumped, on
@@ -62,6 +75,8 @@ export class YouTube {
   readonly #poTokens: PoTokenProvider | undefined;
   readonly #log: (line: string) => void;
   readonly #now: () => number;
+  readonly #paceMs: number;
+  #nextAskAt = 0;
   #innertube: { sessionId: string; yt: Promise<Innertube> } | undefined;
   /** videoId → its latest answer (or the request for it), shared by every caller. */
   readonly #answers = new Map<string, Answer>();
@@ -77,6 +92,17 @@ export class YouTube {
     this.#poTokens = options.poTokens;
     this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
+    this.#paceMs = options.paceMs ?? 150;
+  }
+
+  /** Reserves the next player-request slot, `paceMs` after the previous one. */
+  async #pace(): Promise<void> {
+    if (!this.#paceMs) return;
+    const now = this.#now();
+    const slot = Math.max(now, this.#nextAskAt);
+    this.#nextAskAt = slot + this.#paceMs;
+    const wait = slot - now;
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
   }
 
   /**
@@ -90,6 +116,7 @@ export class YouTube {
     identity: ClientIdentity = VISIONOS,
     options: { reloadToken?: string; poToken?: string } = {},
   ): Promise<PlayerResult & { session: YouTubeSession }> {
+    await this.#pace();
     const session = await this.#pool.session();
     const player = identity.deciphers ? await this.#pool.player() : undefined;
     const { poToken: givenPoToken, ...rest } = options;
@@ -209,7 +236,8 @@ export class YouTube {
 
   /** Whether a kept answer can be handed out again: young enough, and its session still in use. */
   #reusable(answer: Playable, age: number): boolean {
-    if (refusesSession(answer.unplayable)) return false;
+    if (refusesSession(answer.unplayable))
+      return this.#pool.isCurrent(answer.session) && age < REUSE.sessionRefused;
     if (!this.#pool.isCurrent(answer.session)) return false;
     const details = answer.raw.videoDetails;
     const limit = answer.unplayable
@@ -224,9 +252,12 @@ export class YouTube {
   #heard(answer: Playable): void {
     const wall = this.#wall;
     if (answer.unplayable === null) {
+      // One played answer ends the pause, but only halves the next one: a
+      // wall that one lucky video clears completely invites hammering until
+      // the next 120 s pause, forever.
       this.#wall = {
         strikes: 0,
-        pauseMs: WALL.firstMs,
+        pauseMs: Math.max(WALL.firstMs, Math.floor(wall.pauseMs / 2)),
         until: 0,
         answer: undefined,
       };
@@ -276,6 +307,13 @@ export class YouTube {
    * data), for the catalogue; replaced when the pool replaces the session.
    */
   async innertube(): Promise<Innertube> {
+    // Catalogue, music and kids reads share this address and identity: while
+    // YouTube is refusing OwnTube they must fail fast (the gateway serves its
+    // stale cache) instead of keeping the wall fed from another door.
+    if (this.#now() < this.#wall.until)
+      throw new Error(
+        `youtube paused after bot checks (${this.#wall.answer?.unplayable?.reason ?? "refused"})`,
+      );
     const session = await this.#pool.session();
     if (this.#innertube?.sessionId !== session.id) {
       const yt = Innertube.create({

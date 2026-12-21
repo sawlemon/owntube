@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Exchange } from "./fixtures/exchange.ts";
 import { readFixture } from "./fixtures/store.ts";
-import { classifyPlayability, type PlayabilityStatus } from "./playability.ts";
+import {
+  classifyPlayability,
+  type PlayabilityStatus,
+  refusesSession,
+} from "./playability.ts";
 
 /** The playability statuses of every /player response in a recorded corpus entry. */
 async function recordedStatuses(
@@ -106,5 +110,32 @@ describe("classifyPlayability", () => {
 
   it("treats a missing status as unavailable", () => {
     expect(classifyPlayability(undefined)?.kind).toBe("unavailable");
+  });
+});
+
+describe("refusesSession", () => {
+  it("counts bot checks, sign-in walls and try-again-later as session refusals", () => {
+    expect(refusesSession({ kind: "bot-check", reason: "not a bot" })).toBe(
+      true,
+    );
+    expect(refusesSession({ kind: "login-required", reason: "Sign in" })).toBe(
+      true,
+    );
+    expect(
+      refusesSession({ kind: "unplayable", reason: "try again later" }),
+    ).toBe(true);
+  });
+
+  it("does not count refusals of the video itself", () => {
+    expect(refusesSession(null)).toBe(false);
+    expect(
+      refusesSession({ kind: "unplayable", reason: "Video unavailable" }),
+    ).toBe(false);
+    expect(refusesSession({ kind: "members-only", reason: "members" })).toBe(
+      false,
+    );
+    expect(refusesSession({ kind: "unavailable", reason: "private" })).toBe(
+      false,
+    );
   });
 });

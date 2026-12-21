@@ -36,7 +36,9 @@ const FAILED_FOR = HOUR;
  */
 export function isTransientRefusal(d: VideoDetail): boolean {
   const kind = d.unplayable?.kind;
-  return kind === "unplayable" || kind === "bot-check";
+  return (
+    kind === "unplayable" || kind === "bot-check" || kind === "login-required"
+  );
 }
 
 /** A transient refusal, thrown so the cache keeps (and serves) what it had. */

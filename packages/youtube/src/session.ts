@@ -38,6 +38,14 @@ export interface SessionPoolOptions {
   maxAgeMs?: number;
   /** Bot checks or "try again later" answers in a row before a session is replaced (default 3). */
   maxStrikes?: number;
+  /**
+   * Player requests one identity may make before it is replaced (default 800).
+   * YouTube stops playing to one visitor identity after roughly 900 player
+   * requests in an hour (TypeType measured this 2026-11-25; its budget renews
+   * at 500-800), so a busy identity is swapped before it is refused.
+   */
+  maxPlayerCalls?: number;
+  log?: (line: string) => void;
   /** The player JS is reloaded after this long (default 6 h). */
   playerMaxAgeMs?: number;
   /** Creates visitor data through a session's fetch; injectable for tests. */
@@ -70,6 +78,8 @@ export class SessionPool {
   readonly #addresses: AddressPolicy;
   readonly #maxAgeMs: number;
   readonly #maxStrikes: number;
+  readonly #maxPlayerCalls: number;
+  readonly #log: (line: string) => void;
   readonly #playerMaxAgeMs: number;
   readonly #createVisitorData: (
     fetch: typeof globalThis.fetch,
@@ -79,6 +89,7 @@ export class SessionPool {
   #current: Promise<YouTubeSession> | undefined;
   #currentId: string | undefined;
   #strikes = 0;
+  #playerCalls = 0;
   #player: { loadedAt: number; player: Promise<Player> } | undefined;
 
   constructor(options: SessionPoolOptions) {
@@ -86,6 +97,8 @@ export class SessionPool {
     this.#addresses = options.addresses ?? defaultRoute;
     this.#maxAgeMs = options.maxAgeMs ?? 60 * 60_000;
     this.#maxStrikes = options.maxStrikes ?? 3;
+    this.#maxPlayerCalls = options.maxPlayerCalls ?? 800;
+    this.#log = options.log ?? (() => {});
     this.#playerMaxAgeMs = options.playerMaxAgeMs ?? 6 * 60 * 60_000;
     this.#createVisitorData = options.createVisitorData ?? bootstrapVisitorData;
     this.#loadPlayer = options.loadPlayer ?? loadPlayer;
@@ -136,7 +149,13 @@ export class SessionPool {
   retire(session: YouTubeSession): void {
     if (session.id !== this.#currentId) return;
     this.#addresses.flag(session.localAddress);
+    this.#reset();
+  }
+
+  /** Drops the current session; the next `session()` call creates a fresh one. */
+  #reset(): void {
     this.#strikes = 0;
+    this.#playerCalls = 0;
     this.#current = undefined;
     this.#currentId = undefined;
   }
@@ -144,6 +163,16 @@ export class SessionPool {
   /** Tells the pool how YouTube answered a request made with `session`. */
   report(session: YouTubeSession, unplayable: Unplayable | null): void {
     if (session.id !== this.#currentId) return; // already replaced
+    this.#playerCalls++;
+    if (this.#playerCalls >= this.#maxPlayerCalls) {
+      // Identity budget spent: swap before YouTube refuses it outright. The
+      // address did nothing wrong, so it is not flagged.
+      this.#log(
+        `youtube session retired after ${this.#playerCalls} player calls (identity budget)`,
+      );
+      this.#reset();
+      return;
+    }
     // Only a played answer forgives: another client's refusal of the video
     // in between (VISIONOS before its WEB fallback) says nothing about the
     // session, and resetting there kept a bot-checked session forever.
@@ -155,9 +184,7 @@ export class SessionPool {
     this.#strikes++;
     if (this.#strikes < this.#maxStrikes) return;
     this.#addresses.flag(session.localAddress);
-    this.#strikes = 0;
-    this.#current = undefined;
-    this.#currentId = undefined;
+    this.#reset();
   }
 
   async #create(): Promise<YouTubeSession> {
@@ -173,6 +200,7 @@ export class SessionPool {
     };
     this.#currentId = session.id;
     this.#strikes = 0;
+    this.#playerCalls = 0;
     return session;
   }
 }

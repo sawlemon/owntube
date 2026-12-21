@@ -70,6 +70,8 @@ export interface PlaybackSession {
   /** "videoTrack+audioTrack" → the progressive MP4 built from them. */
   progressive: Map<string, Promise<ProgressiveFile>>;
   refreshing: Promise<void> | undefined;
+  /** Last SABR attestation renewal; renewals are at most one per cooldown. */
+  lastAttestationRefreshAt?: number;
 }
 
 /** Keeps built progressive MP4 layouts; they depend on the file, not on its URLs. */
@@ -358,6 +360,16 @@ export class PlaybackSessions {
       bytes = await track.read(piece);
     } catch (error) {
       if (!(error instanceof AttestationRequired) || retried) throw error;
+      // One identity renewal per cooldown: back-to-back rejections churn
+      // fresh identities (and player requests) without making YouTube trust
+      // the address any sooner. The next pull after the cooldown retries.
+      const now = this.#now();
+      if (
+        session.lastAttestationRefreshAt !== undefined &&
+        now - session.lastAttestationRefreshAt < 30_000
+      )
+        throw error;
+      session.lastAttestationRefreshAt = now;
       this.#log(
         `sabr ${session.videoId}: attestation rejected; retrying with a fresh identity`,
       );

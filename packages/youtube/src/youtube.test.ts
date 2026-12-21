@@ -34,7 +34,7 @@ function youtube(
     loadPlayer: async () => new Player("p", 1),
   });
   return {
-    yt: new YouTube(pool, options),
+    yt: new YouTube(pool, { paceMs: 0, ...options }),
     asked,
     poTokens,
     visitors: () => visitor,
@@ -273,6 +273,28 @@ describe("YouTube.playable sharing", () => {
     expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
   });
 
+  it("keeps a bot-check answer for 60 s instead of re-asking at once", async () => {
+    let now = 0;
+    const { yt, asked } = youtube({ VISIONOS: botCheck }, { now: () => now });
+    // One ask plus its fresh-session retry.
+    await yt.playable("botcheck111");
+    expect(asked).toHaveLength(2);
+    now = 30_000;
+    await yt.playable("botcheck111");
+    expect(asked).toHaveLength(2);
+    now = 70_000;
+    await yt.playable("botcheck111");
+    expect(asked).toHaveLength(4);
+  });
+
+  it("spaces upstream player asks by paceMs", async () => {
+    const { yt } = youtube({ VISIONOS: ok }, { paceMs: 60 });
+    const t0 = Date.now();
+    await yt.playable("pace1111111");
+    await yt.playable("pace2222222");
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(50);
+  });
+
   it("keeps a refusal of the video for 90 s, a live answer for 30 s", async () => {
     let now = 0;
     const { yt, asked } = youtube(
@@ -322,18 +344,18 @@ describe("YouTube.playable sharing", () => {
     );
     expect(asked).toHaveLength(6);
     // After the pause one request and its retry pause again, for twice as long.
-    now = 61_000;
+    now = 121_000;
     await yt.playable("v5xxxxxxxxx");
     expect(asked).toHaveLength(8);
-    now = 61_000 + 119_000;
+    now = 121_000 + 239_000;
     await yt.playable("v6xxxxxxxxx");
     expect(asked).toHaveLength(8);
     expect(lines.filter((l) => l.includes("not asking"))).toEqual([
-      expect.stringContaining("not asking for 60 s"),
       expect.stringContaining("not asking for 120 s"),
+      expect.stringContaining("not asking for 240 s"),
     ]);
-    // A played answer ends it.
-    now = 61_000 + 121_000;
+    // A played answer ends it (and halves the next pause; see #heard).
+    now = 121_000 + 241_000;
     answers.VISIONOS = ok;
     expect((await yt.playable("v7xxxxxxxxx")).unplayable).toBeNull();
     answers.VISIONOS = botCheck;
