@@ -366,6 +366,21 @@ describe("YouTube.playable sharing", () => {
     expect(asked).toHaveLength(13);
   });
 
+  it("serializes concurrent asks so a burst cannot trip the wall at once", async () => {
+    let now = 0;
+    const { yt, asked } = youtube({ VISIONOS: botCheck }, { now: () => now });
+    const results = await Promise.all([
+      yt.playable("burst111111"),
+      yt.playable("burst222222"),
+      yt.playable("burst333333"),
+      yt.playable("burst444444"),
+    ]);
+    // Three asks (each with its fresh-session retry) trip the wall; the
+    // fourth, queued behind them, gets the wall's answer without asking.
+    expect(asked).toHaveLength(6);
+    expect(results.every((r) => r.unplayable?.kind === "bot-check")).toBe(true);
+  });
+
   it("asks again on a new session when YouTube refuses the session", async () => {
     let sessions = 0;
     const asked: string[] = [];

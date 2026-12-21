@@ -133,6 +133,33 @@ describe("SessionPool", () => {
     expect((await p.session()).visitorData).toBe("VD");
   });
 
+  it("paces /youtubei/ API calls on the session fetch, but not media fetches", async () => {
+    const starts: Array<{ url: string; at: number }> = [];
+    const { p } = pool({
+      apiPaceMs: 120,
+      egress: {
+        fetch: () =>
+          (async (input: string) => {
+            starts.push({ url: input, at: Date.now() });
+            return new Response("{}");
+          }) as unknown as typeof globalThis.fetch,
+        close: async () => {},
+      },
+    });
+    const s = await p.session();
+    const api = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
+    const media = "https://rr1---sn.googlevideo.com/videoplayback?expire=1";
+    const t0 = Date.now();
+    await Promise.all([s.fetch(api), s.fetch(api), s.fetch(media)]);
+    const apiStarts = starts.filter((x) => x.url === api);
+    expect(apiStarts).toHaveLength(2);
+    expect(
+      (apiStarts[1]?.at ?? 0) - (apiStarts[0]?.at ?? 0),
+    ).toBeGreaterThanOrEqual(100);
+    const mediaStart = starts.find((x) => x.url === media);
+    expect((mediaStart?.at ?? Number.POSITIVE_INFINITY) - t0).toBeLessThan(100);
+  });
+
   it("replaces a session whose player-call budget is spent, without flagging its address", async () => {
     const flagged: Array<string | undefined> = [];
     const addresses: AddressPolicy = {

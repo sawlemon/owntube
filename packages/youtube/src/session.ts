@@ -45,6 +45,12 @@ export interface SessionPoolOptions {
    * at 500-800), so a busy identity is swapped before it is refused.
    */
   maxPlayerCalls?: number;
+  /**
+   * Minimum spacing between the starts of YouTube API calls (player,
+   * browse, search, comments, continuations) made on session fetches
+   * (default 200 ms). Media segment fetches are not paced. 0 disables.
+   */
+  apiPaceMs?: number;
   log?: (line: string) => void;
   /** The player JS is reloaded after this long (default 6 h). */
   playerMaxAgeMs?: number;
@@ -52,6 +58,21 @@ export interface SessionPoolOptions {
   createVisitorData?: (fetch: typeof globalThis.fetch) => Promise<string>;
   loadPlayer?: (fetch: typeof globalThis.fetch) => Promise<Player>;
   now?: () => number;
+}
+
+/** Whether a fetch input targets YouTube's /youtubei/* API endpoints. */
+function isYouTubeApiCall(input: unknown): boolean {
+  let url = "";
+  if (typeof input === "string") url = input;
+  else if (input instanceof URL) url = input.href;
+  else if (
+    input &&
+    typeof input === "object" &&
+    "url" in input &&
+    typeof input.url === "string"
+  )
+    url = input.url;
+  return url.includes("/youtubei/");
 }
 
 /** youtubei.js's session bootstrap (`sw.js_data`), used only for its visitor data. */
@@ -79,6 +100,8 @@ export class SessionPool {
   readonly #maxAgeMs: number;
   readonly #maxStrikes: number;
   readonly #maxPlayerCalls: number;
+  readonly #apiPaceMs: number;
+  #apiNextAt = 0;
   readonly #log: (line: string) => void;
   readonly #playerMaxAgeMs: number;
   readonly #createVisitorData: (
@@ -98,6 +121,7 @@ export class SessionPool {
     this.#maxAgeMs = options.maxAgeMs ?? 60 * 60_000;
     this.#maxStrikes = options.maxStrikes ?? 3;
     this.#maxPlayerCalls = options.maxPlayerCalls ?? 800;
+    this.#apiPaceMs = options.apiPaceMs ?? 200;
     this.#log = options.log ?? (() => {});
     this.#playerMaxAgeMs = options.playerMaxAgeMs ?? 6 * 60 * 60_000;
     this.#createVisitorData = options.createVisitorData ?? bootstrapVisitorData;
@@ -187,9 +211,33 @@ export class SessionPool {
     this.#reset();
   }
 
+  /** Reserves the next API-call slot, `apiPaceMs` after the previous one. */
+  async #paceApi(): Promise<void> {
+    if (!this.#apiPaceMs) return;
+    const now = Date.now();
+    const slot = Math.max(now, this.#apiNextAt);
+    this.#apiNextAt = slot + this.#apiPaceMs;
+    const wait = slot - now;
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+
+  /**
+   * The session's fetch: YouTube API calls (/youtubei/*: player, browse,
+   * search, comments, continuations) are spaced out pool-wide, so bursts
+   * from any door — channel scrolling, hover previews, catalogue batches —
+   * reach YouTube one at a time. Media and playlist fetches pass through.
+   */
+  #pacedFetch(localAddress: string | undefined): typeof globalThis.fetch {
+    const raw = this.#egress.fetch(localAddress);
+    return async (input, init) => {
+      if (isYouTubeApiCall(input)) await this.#paceApi();
+      return raw(input, init);
+    };
+  }
+
   async #create(): Promise<YouTubeSession> {
     const localAddress = this.#addresses.next();
-    const fetch = this.#egress.fetch(localAddress);
+    const fetch = this.#pacedFetch(localAddress);
     const visitorData = await this.#createVisitorData(fetch);
     const session = {
       id: randomUUID(),

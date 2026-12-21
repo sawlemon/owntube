@@ -78,6 +78,8 @@ export class YouTube {
   readonly #paceMs: number;
   #nextAskAt = 0;
   #innertube: { sessionId: string; yt: Promise<Innertube> } | undefined;
+  /** New upstream asks are serialized through this chain (see `playable`). */
+  #askChain: Promise<unknown> = Promise.resolve();
   /** videoId → its latest answer (or the request for it), shared by every caller. */
   readonly #answers = new Map<string, Answer>();
   #wall: {
@@ -166,19 +168,34 @@ export class YouTube {
     videoId: string,
     options: { reloadToken?: string; fresh?: boolean } = {},
   ): Promise<Playable> {
-    const wall = this.#wall;
-    if (wall.answer && this.#now() < wall.until) return wall.answer;
     const { reloadToken, fresh } = options;
     const kept = this.#answers.get(videoId);
     if (kept && !fresh && !reloadToken) {
       if (!kept.settled) return kept.answer; // being asked: share it
+      // A still-usable answer (played, or a recent refusal) is served even
+      // while the wall is up: it costs no upstream ask.
       if (this.#reusable(kept.settled, this.#now() - kept.at))
         return kept.settled;
     }
-    const entry: Answer = {
-      at: this.#now(),
-      answer: this.#ask(videoId, reloadToken ? { reloadToken } : {}),
+    const wall = this.#wall;
+    if (wall.answer && this.#now() < wall.until) return wall.answer;
+    // New asks run one at a time, in arrival order. Concurrent callers for
+    // different videos (shelf hover previews, rapid clicks, refreshes)
+    // otherwise land on YouTube together, trip the wall in one burst, and
+    // each also spends its fresh-session retry. Queued behind the mutex,
+    // an ask rechecks the wall first and asks nothing while it stands.
+    let fromWall = false;
+    const run = async (): Promise<Playable> => {
+      const current = this.#wall;
+      if (current.answer && this.#now() < current.until) {
+        fromWall = true;
+        return current.answer;
+      }
+      return this.#ask(videoId, reloadToken ? { reloadToken } : {});
     };
+    const answer = this.#askChain.then(run, run);
+    this.#askChain = answer.catch(() => {});
+    const entry: Answer = { at: this.#now(), answer };
     this.#answers.set(videoId, entry);
     this.#sweepAnswers();
     try {
@@ -187,7 +204,9 @@ export class YouTube {
       if (this.#answers.get(videoId) === entry) this.#answers.delete(videoId);
       throw error;
     }
-    this.#heard(entry.settled);
+    // An answer handed out by the wall asked nothing upstream, so it must
+    // not count as a fresh refusal (that would extend the pause for free).
+    if (!fromWall) this.#heard(entry.settled);
     return entry.settled;
   }
 
@@ -236,8 +255,10 @@ export class YouTube {
 
   /** Whether a kept answer can be handed out again: young enough, and its session still in use. */
   #reusable(answer: Playable, age: number): boolean {
-    if (refusesSession(answer.unplayable))
-      return this.#pool.isCurrent(answer.session) && age < REUSE.sessionRefused;
+    // No session-currency condition: the pool rotates sessions on strikes,
+    // and requiring currency made every rotation licence a re-ask of the
+    // same refused videos on the new identity.
+    if (refusesSession(answer.unplayable)) return age < REUSE.sessionRefused;
     if (!this.#pool.isCurrent(answer.session)) return false;
     const details = answer.raw.videoDetails;
     const limit = answer.unplayable
@@ -307,13 +328,11 @@ export class YouTube {
    * data), for the catalogue; replaced when the pool replaces the session.
    */
   async innertube(): Promise<Innertube> {
-    // Catalogue, music and kids reads share this address and identity: while
-    // YouTube is refusing OwnTube they must fail fast (the gateway serves its
-    // stale cache) instead of keeping the wall fed from another door.
-    if (this.#now() < this.#wall.until)
-      throw new Error(
-        `youtube paused after bot checks (${this.#wall.answer?.unplayable?.reason ?? "refused"})`,
-      );
+    // Catalogue, music and kids reads are NOT blocked by the player wall:
+    // measured live (2026-12-21) search/browse kept answering while player
+    // asks were refused for one identity, so failing them fast only broke
+    // search for no gain. They are paced at the pool's fetch instead, and
+    // the gateway serves stale cache entries when YouTube does refuse.
     const session = await this.#pool.session();
     if (this.#innertube?.sessionId !== session.id) {
       const yt = Innertube.create({
