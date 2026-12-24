@@ -790,20 +790,11 @@ export function PlayerChrome({
                   type="button"
                   onClick={() => setMobileMenuOpen(true)}
                   className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15"
-                  aria-label="More controls"
+                  aria-label="Settings"
                   aria-haspopup="dialog"
                   aria-expanded={mobileMenuOpen}
                 >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="currentColor"
-                    className="h-6 w-6"
-                    aria-hidden="true"
-                  >
-                    <circle cx="12" cy="5" r="2" />
-                    <circle cx="12" cy="12" r="2" />
-                    <circle cx="12" cy="19" r="2" />
-                  </svg>
+                  <GearIcon className="h-6 w-6" />
                 </button>
               </div>
             ) : null}
@@ -1199,20 +1190,11 @@ export function PlayerChrome({
                     type="button"
                     onClick={() => setMobileMenuOpen(true)}
                     className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 sm:hidden"
-                    aria-label="More controls"
+                    aria-label="Settings"
                     aria-haspopup="dialog"
                     aria-expanded={mobileMenuOpen}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                      className="h-6 w-6"
-                      aria-hidden="true"
-                    >
-                      <circle cx="12" cy="5" r="2" />
-                      <circle cx="12" cy="12" r="2" />
-                      <circle cx="12" cy="19" r="2" />
-                    </svg>
+                    <GearIcon className="h-6 w-6" />
                   </button>
                 ) : null}
 
@@ -1425,7 +1407,7 @@ function PlayerMobileMenu({
     <Sheet
       open={open}
       onOpenChange={onOpenChange}
-      title="Player options"
+      title="Settings"
       container={shellRef}
       panelClassName="border-white/10 bg-zinc-950/95 text-zinc-100 backdrop-blur-md"
       contentClassName="text-sm"
