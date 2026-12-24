@@ -371,8 +371,11 @@ export function PlayerChrome({
     adapter.togglePaused();
   };
 
-  const level = adapter.muted ? 0 : adapter.volume;
-  const levelUi = hydrated ? level : 1;
+  // `adapter.volume` is already the applied UI position (see the adapter):
+  // showing it directly keeps the slider matching what's heard. The old
+  // dance — raw element gain passed as UI — put the slider far below the
+  // stored preference, so the first drag jumped toward the bottom.
+  const levelUi = adapter.muted ? 0 : adapter.volume;
   const seekPos = scrub ?? keyScrub ?? seekLanding ?? adapter.currentTime;
   const duration = adapter.duration;
   // Watched video → green scrubber (matches the completed bar on cards). Use

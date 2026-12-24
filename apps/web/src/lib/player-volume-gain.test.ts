@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  appliedUiVolume,
   gainToUiVolume,
   playbackRateVolumeAttenuation,
   uiVolumeToGain,
@@ -51,6 +52,25 @@ describe("player-volume-gain", () => {
       expect(volumeGainFor(1, 2, true)).toBeGreaterThan(
         volumeGainFor(1, 2, false),
       );
+    });
+  });
+
+  describe("appliedUiVolume (slider display)", () => {
+    it("round-trips the applied gain back to the UI position at any rate", () => {
+      for (const rate of [0.5, 1, 1.75, 2, 4]) {
+        for (const ui of [0.1, 0.48, 0.8, 1]) {
+          const gain = volumeGainFor(ui, rate, false);
+          expect(appliedUiVolume(gain, rate)).toBeCloseTo(ui, 5);
+        }
+      }
+    });
+
+    it("does not collapse a high stored volume toward the bottom", () => {
+      // The bug: raw element gain (ui 0.48 -> ~0.32) shown as the slider
+      // value made the first drag jump down. The applied position is 0.48.
+      const gain = volumeGainFor(0.48, 1, false);
+      expect(gain).toBeLessThan(0.48);
+      expect(appliedUiVolume(gain, 1)).toBeCloseTo(0.48, 5);
     });
   });
 });

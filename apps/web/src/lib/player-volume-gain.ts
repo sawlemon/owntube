@@ -32,6 +32,19 @@ export function playbackRateVolumeAttenuation(rate: number): number {
 }
 
 /**
+ * The UI slider position an element gain corresponds to, undoing both the
+ * loudness curve and the >1x attenuation the adapter applied. This is what
+ * the volume bar must show: the applied position, not the raw element gain
+ * (which sits well below the stored preference — 0.48 UI is ~0.32 gain —
+ * so displaying it made the first drag jump toward the bottom).
+ */
+export function appliedUiVolume(gain: number, rate: number): number {
+  const attenuation = playbackRateVolumeAttenuation(rate);
+  if (attenuation <= 0) return 0;
+  return gainToUiVolume(Math.min(1, gain / attenuation));
+}
+
+/**
  * Element gain for a UI slider position. When the Web Audio peak limiter is
  * active it catches fast-speed transients, so we keep full loudness; otherwise
  * we fall back to the blunt {@link playbackRateVolumeAttenuation} rabate.
