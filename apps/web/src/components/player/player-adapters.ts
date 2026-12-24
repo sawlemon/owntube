@@ -8,7 +8,7 @@ import {
   clearAutoplayMuted,
   isAutoplayMuted,
 } from "@/lib/autoplay-muted";
-import { volumeGainFor } from "@/lib/player-volume-gain";
+import { appliedUiVolume, volumeGainFor } from "@/lib/player-volume-gain";
 import { castButtonState, isPlayingRemotely } from "@/lib/remote-playback";
 
 export function useNativeAdapter(opts: {
@@ -322,6 +322,18 @@ export function useNativeAdapter(opts: {
   }, []);
 
   const v = videoRef.current;
+  // The slider must show what the element is actually applying, not the
+  // stored preference: the adapter maps UI -> gain (power curve, plus
+  // speed attenuation above 1x), so read the element back through the
+  // inverse curve. Muted elements report 1 (mute is separate state), and
+  // an element whose gain was set externally still reads truthfully.
+  // `externalVolume` stays the value `setVolume` writes and persists.
+  const appliedVolume = (() => {
+    const el = audioRef.current ?? v;
+    if (!el || el.muted) return externalVolume;
+    if (!Number.isFinite(el.volume)) return externalVolume;
+    return appliedUiVolume(el.volume, v?.playbackRate ?? 1);
+  })();
   const duration =
     v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
   const buffered = (() => {
@@ -342,7 +354,7 @@ export function useNativeAdapter(opts: {
     duration,
     currentTime: v?.currentTime ?? 0,
     bufferedEnd: buffered,
-    volume: externalVolume,
+    volume: appliedVolume,
     muted,
     autoplayMuted: autoplayMuted && muted,
     playbackRate: v?.playbackRate ?? 1,

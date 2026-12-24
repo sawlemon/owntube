@@ -25,6 +25,12 @@ export type PlayerAdapter = {
   duration: number;
   currentTime: number;
   bufferedEnd: number;
+  /**
+   * The UI slider position (0…1) the element is currently applying,
+   * after the loudness curve — what the volume bar must show. Distinct
+   * from the stored preference: at speed the element gain is attenuated
+   * below it, and the bar follows what is actually heard.
+   */
   volume: number;
   muted: boolean;
   /**
