@@ -246,7 +246,7 @@ export function PlaylistPicker({
  * action registry, trimmed per `surface`; "Add to playlist" navigates within
  * the surface (view swap / page push), never a second overlay.
  */
-type PopoverPosition = {
+export type PopoverPosition = {
   left: number;
   top?: number;
   bottom?: number;

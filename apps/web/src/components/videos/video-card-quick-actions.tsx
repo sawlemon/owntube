@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { useVideoActions } from "@/components/videos/use-video-actions";
 import {
   isVideoActionActive,
@@ -10,6 +17,8 @@ import {
 } from "@/components/videos/video-action-registry";
 import {
   PlaylistPicker,
+  type PopoverPosition,
+  popoverPosition,
   useHoverCapable,
 } from "@/components/videos/video-actions-menu";
 import { DEFAULT_QUICK_ACTIONS, type QuickAction } from "@/lib/quick-actions";
@@ -41,7 +50,10 @@ export function VideoCardQuickActions({
   className,
 }: VideoCardQuickActionsProps) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerPlace, setPickerPlace] = useState<PopoverPosition | null>(null);
   const hoverCapable = useHoverCapable();
 
   const authed = trpc.auth.session.useQuery().data?.authed ?? false;
@@ -65,22 +77,60 @@ export function VideoCardQuickActions({
     loadPlaylists: pickerOpen,
   });
 
-  const closePicker = useCallback(() => setPickerOpen(false), []);
+  const closePicker = useCallback(() => {
+    setPickerOpen(false);
+    setPickerPlace(null);
+  }, []);
+
+  // The picker is portaled to <body> and fixed to the viewport, like the
+  // ⋯ menu (video-actions-menu.tsx): rendered in place it was clipped by
+  // the homepage Row shelf's overflow-x-auto container — only the first
+  // playlists showed, and "New playlist…" fell below the shelf's edge.
+  const placePicker = useCallback(() => {
+    const anchor = anchorRef.current?.getBoundingClientRect();
+    if (!anchor) return;
+    if (anchor.bottom < 0 || anchor.top > window.innerHeight) {
+      closePicker();
+      return;
+    }
+    setPickerPlace(popoverPosition(anchor));
+  }, [closePicker]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: playlists.data changes the menu's height
+  useLayoutEffect(() => {
+    if (pickerOpen) placePicker();
+  }, [pickerOpen, actions.playlists.data, placePicker]);
+
   useEffect(() => {
     if (!pickerOpen) return;
+    const inside = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (rootRef.current?.contains(target) ||
+        pickerRef.current?.contains(target));
     const onPointerDown = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) closePicker();
+      if (!inside(e.target)) closePicker();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") closePicker();
     };
+    let frame = 0;
+    const follow = (e: Event) => {
+      if (pickerRef.current?.contains(e.target as Node)) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(placePicker);
+    };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", follow, { capture: true, passive: true });
+    window.addEventListener("resize", follow);
     return () => {
+      cancelAnimationFrame(frame);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", follow, { capture: true });
+      window.removeEventListener("resize", follow);
     };
-  }, [pickerOpen, closePicker]);
+  }, [pickerOpen, closePicker, placePicker]);
 
   if (!hoverCapable || !authed || quick.length === 0) return null;
 
@@ -107,6 +157,7 @@ export function VideoCardQuickActions({
           return (
             <button
               key={id}
+              ref={anchorRef}
               type="button"
               className={buttonClass(actions.state.inPlaylist || pickerOpen)}
               title={actions.labelFor("playlist")}
@@ -150,20 +201,33 @@ export function VideoCardQuickActions({
           </button>
         );
       })}
-      {pickerOpen ? (
-        <div
-          role="dialog"
-          aria-label="Save to"
-          className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] pt-2 text-sm shadow-lg"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onKeyDown={(e) => e.stopPropagation()}
-        >
-          <PlaylistPicker actions={actions} onBack={closePicker} />
-        </div>
-      ) : null}
+      {pickerOpen
+        ? createPortal(
+            <div
+              ref={pickerRef}
+              role="dialog"
+              aria-label="Save to"
+              className="fixed z-50 w-60 overflow-y-auto overscroll-contain rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] pt-2 text-sm shadow-lg"
+              style={
+                pickerPlace
+                  ? {
+                      ...pickerPlace,
+                      right: undefined,
+                    }
+                  : // First frame: measured off-screen before it is placed.
+                    { top: 0, right: 0, visibility: "hidden" }
+              }
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <PlaylistPicker actions={actions} onBack={closePicker} />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
