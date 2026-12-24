@@ -1,6 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
+  CatalogNotCachedError,
   fetchRelatedVideos,
   fetchVideoComments,
   fetchVideoDetail,
@@ -32,6 +33,11 @@ export const videoRouter = router({
       try {
         return await fetchVideoDetail(input);
       } catch (e) {
+        // A cache-only miss is not an error worth a page: the caller (hover
+        // preview, prefetch) simply shows no preview.
+        if (e instanceof CatalogNotCachedError) {
+          throw new TRPCError({ code: "NOT_FOUND", message: e.message });
+        }
         if (e instanceof UpstreamAgeRestrictedError) {
           throw new TRPCError({
             code: "UNPROCESSABLE_CONTENT",

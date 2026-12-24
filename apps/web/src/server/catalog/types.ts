@@ -94,6 +94,12 @@ export type SearchVideosResult = z.infer<typeof searchVideosResultSchema>;
 
 export const videoDetailInputSchema = z.object({
   videoId: z.string().min(11).max(20),
+  /**
+   * Answer from the gateway's cache only, never asking YouTube: for hover
+   * previews and prefetch, which must not burn player asks (and identity
+   * draws) that then block a real viewer.
+   */
+  cacheOnly: z.boolean().optional(),
 });
 
 export type VideoDetailInput = z.infer<typeof videoDetailInputSchema>;

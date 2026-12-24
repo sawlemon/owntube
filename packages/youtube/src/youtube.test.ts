@@ -316,12 +316,70 @@ describe("YouTube.playable sharing", () => {
     expect(asked).toEqual(["VISIONOS", "VISIONOS"]);
   });
 
-  it("asks again when told to, for new stream URLs", async () => {
-    const { yt, asked } = youtube({ VISIONOS: ok });
+  it("asks again when told to, for new stream URLs, but not twice in a row", async () => {
+    let now = 0;
+    const { yt, asked } = youtube({ VISIONOS: ok }, { now: () => now });
     await yt.playable("aaaaaaaaaaa");
+    // The kept played answer is still reusable: a forced re-ask serves it
+    // without asking again (revoked-URL refreshes ask only when needed).
     await yt.playable("aaaaaaaaaaa", { fresh: true });
+    expect(asked).toEqual(["VISIONOS"]);
+    // Past the reuse window, the first forced ask runs; a second inside
+    // the cooldown serves the kept answer.
+    now = 11 * 60_000;
+    await yt.playable("aaaaaaaaaaa", { fresh: true });
+    now = 11 * 60_000 + 10_000;
     await yt.playable("aaaaaaaaaaa", { reloadToken: "t" });
+    expect(asked).toEqual(["VISIONOS", "VISIONOS"]);
+    // After the cooldown (from the last forced ask) and past reuse again,
+    // a forced ask runs again.
+    now = 21 * 60_001;
+    await yt.playable("aaaaaaaaaaa", { fresh: true });
     expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
+  });
+
+  it("runs an interactive ask ahead of a queued background ask", async () => {
+    const order: string[] = [];
+    let visitor = 0;
+    let releaseBackground: (() => void) | undefined;
+    let notifyBackgroundStarted: (() => void) | undefined;
+    const bgStarted = new Promise<void>((resolve) => {
+      notifyBackgroundStarted = resolve;
+    });
+    const fetch: typeof globalThis.fetch = async (_input, init) => {
+      const isBackground = JSON.stringify(init?.body ?? "").includes(
+        "verylongbackground",
+      );
+      const id = isBackground ? "background" : "interactive";
+      order.push(`${id}:start`);
+      if (isBackground) {
+        notifyBackgroundStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseBackground = resolve;
+        });
+      }
+      order.push(`${id}:end`);
+      return new Response(JSON.stringify(ok));
+    };
+    const yt = new YouTube(
+      new SessionPool({
+        egress: { fetch: () => fetch, close: async () => {} },
+        createVisitorData: async () => `VD${++visitor}`,
+        loadPlayer: async () => new Player("p", 1),
+      }),
+      { paceMs: 0, validateIdentity: false },
+    );
+    const bg = yt.playable("verylongbackground", { priority: "background" });
+    // Wait until the background ask is in flight and blocked.
+    await bgStarted;
+    const fg = yt.playable("interactive11", { priority: "interactive" });
+    const fgResult = await fg;
+    // The interactive ask finished without waiting for the background one.
+    expect(fgResult.unplayable).toBeNull();
+    expect(order).toContain("interactive:end");
+    expect(order).not.toContain("background:end");
+    releaseBackground?.();
+    await bg;
   });
 
   it("keeps a bot-check answer for 60 s instead of re-asking at once", async () => {
@@ -418,7 +476,7 @@ describe("YouTube.playable sharing", () => {
   });
 
   it("serializes concurrent asks so a burst cannot trip the wall at once", async () => {
-    let now = 0;
+    const now = 0;
     const { yt, asked } = youtube({ VISIONOS: botCheck }, { now: () => now });
     const results = await Promise.all([
       yt.playable("burst111111"),

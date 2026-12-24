@@ -49,6 +49,15 @@ const REUSE = {
   /** A refusal (removed, members-only, a bot check): asked again after this. */
   refused: 90_000,
   /**
+   * A forced re-ask (`fresh` / `reloadToken`: revoked URLs, SABR reload) for
+   * the same video at most this often. A player that re-resolves on every
+   * error otherwise turns one bad minute into a stream of fresh asks that
+   * keeps the wall up for everyone; inside the window the kept answer
+   * stands. The first forced ask after a played answer is still immediate
+   * when the kept answer is no longer reusable.
+   */
+  freshCooldown: 45_000,
+  /**
    * A bot check / sign-in wall for one video while its session is current:
    * re-asking the same video seconds later only deepens the wall. (Was:
    * never reused, so every reload and SABR refresh re-asked at once.)
@@ -94,10 +103,20 @@ export class YouTube {
   /** Session id that last passed identity validation (or played a video). */
   #validatedSessionId: string | undefined;
   #innertube: { sessionId: string; yt: Promise<Innertube> } | undefined;
-  /** New upstream asks are serialized through this chain (see `playable`). */
+  /**
+   * New upstream asks are serialized through this chain (see `playable`).
+   * Interactive asks (a viewer opening a video) jump ahead of background
+   * ones (hover previews, prefetch): a second viewer must not queue behind
+   * a warm-cache batch, so background tasks are chained off a tail that
+   * interactive asks replace rather than append to.
+   */
   #askChain: Promise<unknown> = Promise.resolve();
+  /** The interactive lane's tail; new interactive asks start after it. */
+  #interactiveTail: Promise<unknown> = Promise.resolve();
   /** videoId → its latest answer (or the request for it), shared by every caller. */
   readonly #answers = new Map<string, Answer>();
+  /** Last time a `fresh`/`reloadToken` ask started per video (see `REUSE`). */
+  readonly #lastFreshAt = new Map<string, number>();
   #wall: {
     strikes: number;
     pauseMs: number;
@@ -176,16 +195,25 @@ export class YouTube {
    * its playback session ask for the same video within seconds, and so do
    * concurrent viewers. A played answer is handed out again for 10 min (a
    * live one for 30 s), a refusal of the video for 90 s, while its session is
-   * still in use; `fresh` (new stream URLs) and `reloadToken` always ask.
-   * While YouTube keeps refusing OwnTube itself, asking pauses (`WALL`) and
-   * the last refusal is the answer. A refusal of the session is asked again
-   * on fresh sessions (up to `MAX_IDENTITIES`) before it counts (see `#ask`).
+   * still in use; `fresh` (new stream URLs) and `reloadToken` re-ask, at
+   * most once per `REUSE.freshCooldown` per video. While YouTube keeps
+   * refusing OwnTube itself, asking pauses (`WALL`) and the last refusal is
+   * the answer. A refusal of the session is asked again on fresh sessions
+   * (up to `MAX_IDENTITIES`) before it counts (see `#ask`).
+   *
+   * `priority: "interactive"` (a viewer opening a video) jumps ahead of
+   * background asks (hover previews, prefetch) still queued in the chain,
+   * so a second viewer is never stuck behind a shelf's worth of previews.
    */
   async playable(
     videoId: string,
-    options: { reloadToken?: string; fresh?: boolean } = {},
+    options: {
+      reloadToken?: string;
+      fresh?: boolean;
+      priority?: "interactive" | "background";
+    } = {},
   ): Promise<Playable> {
-    const { reloadToken, fresh } = options;
+    const { reloadToken, fresh, priority } = options;
     const kept = this.#answers.get(videoId);
     if (kept && !fresh && !reloadToken) {
       if (!kept.settled) return kept.answer; // being asked: share it
@@ -194,13 +222,30 @@ export class YouTube {
       if (this.#reusable(kept.settled, this.#now() - kept.at))
         return kept.settled;
     }
+    if ((fresh || reloadToken) && kept?.settled) {
+      // A settled answer still inside its reuse window stands over a forced
+      // re-ask: the URLs are fresh enough, and re-asking is what trips the
+      // wall. Once a forced ask has run, further ones cool down.
+      const lastFresh = this.#lastFreshAt.get(videoId);
+      const reusable = this.#reusable(kept.settled, this.#now() - kept.at);
+      if (
+        reusable ||
+        (lastFresh !== undefined &&
+          this.#now() - lastFresh < REUSE.freshCooldown)
+      )
+        return kept.settled;
+      this.#lastFreshAt.set(videoId, this.#now());
+    }
     const wall = this.#wall;
     if (wall.answer && this.#now() < wall.until) return wall.answer;
-    // New asks run one at a time, in arrival order. Concurrent callers for
-    // different videos (shelf hover previews, rapid clicks, refreshes)
-    // otherwise land on YouTube together, trip the wall in one burst, and
-    // each also spends its fresh-session retry. Queued behind the mutex,
-    // an ask rechecks the wall first and asks nothing while it stands.
+    // New asks run one at a time. Concurrent callers for different videos
+    // (shelf hover previews, rapid clicks, refreshes) otherwise land on
+    // YouTube together, trip the wall in one burst, and each also spends
+    // its fresh-session retry. Queued behind the mutex, an ask rechecks
+    // the wall first and asks nothing while it stands. Interactive asks
+    // chain off the interactive tail, which background asks do not extend:
+    // they run after whatever interactive work is already queued, never
+    // ahead of a viewer who clicked later.
     let fromWall = false;
     const run = async (): Promise<Playable> => {
       const current = this.#wall;
@@ -210,8 +255,15 @@ export class YouTube {
       }
       return this.#ask(videoId, reloadToken ? { reloadToken } : {});
     };
-    const answer = this.#askChain.then(run, run);
-    this.#askChain = answer.catch(() => {});
+    let answer: Promise<Playable>;
+    if (priority === "interactive") {
+      answer = this.#interactiveTail.then(run, run);
+      this.#interactiveTail = answer.catch(() => {});
+      this.#askChain = this.#interactiveTail;
+    } else {
+      answer = this.#askChain.then(run, run);
+      this.#askChain = answer.catch(() => {});
+    }
     const entry: Answer = { at: this.#now(), answer };
     this.#answers.set(videoId, entry);
     this.#sweepAnswers();
@@ -364,6 +416,8 @@ export class YouTube {
     const now = this.#now();
     for (const [id, entry] of this.#answers)
       if (now - entry.at >= REUSE.played) this.#answers.delete(id);
+    for (const [id, at] of this.#lastFreshAt)
+      if (now - at >= REUSE.freshCooldown) this.#lastFreshAt.delete(id);
   }
 
   /** WEB's player PO token, bound to the visitor identity (not the video). */

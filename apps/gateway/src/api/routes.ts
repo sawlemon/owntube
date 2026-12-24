@@ -28,6 +28,14 @@ const BATCH_MAX = 100;
 const BATCH_CONCURRENCY = 4;
 /** How long a video YouTube would not describe is left out without asking again. */
 const FAILED_FOR = HOUR;
+/**
+ * After a transient refusal (bot check, "try again later") with nothing
+ * better on hand, further *background* loads wait this long before asking
+ * again: every viewer retrying under a wall keeps it up. Interactive loads
+ * are not held — a viewer who clicked must be able to ride the wall out —
+ * but they pass through the player layer's own wall/reuse gates.
+ */
+const REFUSAL_COOLDOWN = 2 * MINUTE;
 
 /**
  * YouTube refusing *this client* for now (rate limit, "try again later", bot
@@ -157,9 +165,21 @@ export function apiRoutes(
   /**
    * The one way a video page is loaded: a transient refusal is thrown, so the
    * cache serves its last good answer instead and stores nothing.
+   *
+   * A load during a refusal cooldown is answered from whatever is on hand
+   * (fresh or stale) without asking again: a viewer who clicked still gets
+   * the page's own retry once the cooldown lapses, and re-asking under the
+   * wall only deepens it. The player layer's wall/reuse gates bound what
+   * the post-cooldown ask costs.
    */
-  const videoPage = (id: string, mode: CacheMode = "normal") =>
-    cache.get(
+  const videoPage = (id: string, mode: CacheMode = "normal") => {
+    if (mode === "normal" && inRefusalCooldown()) {
+      const held = cache.peek<VideoDetail>(`video:${id}`, POLICY.video.stale);
+      if (held) return Promise.resolve(held.value);
+      // Nothing on hand: fall through and ask (the caller gets the refusal,
+      // uncached), rather than inventing an answer.
+    }
+    return cache.get(
       `video:${id}`,
       POLICY.video.ttl,
       POLICY.video.stale,
@@ -170,6 +190,7 @@ export function apiRoutes(
         }),
       mode,
     );
+  };
 
   // List rows: `summary:<id>`, loaded from (and alongside) the video page.
   const summaryKey = (id: string) => `summary:${id}`;
@@ -198,6 +219,11 @@ export function apiRoutes(
     return false;
   };
 
+  /** When a transient refusal last passed through with nothing on hand. */
+  let lastRefusalAt = 0;
+  const inRefusalCooldown = () =>
+    lastRefusalAt > 0 && Date.now() - lastRefusalAt < REFUSAL_COOLDOWN;
+
   const answer = async (c: Context, work: () => Promise<unknown>) => {
     try {
       return c.json(await work());
@@ -205,7 +231,10 @@ export function apiRoutes(
       if (error instanceof NotCached)
         return c.json({ error: "not cached" }, 404);
       // Nothing better on hand: show YouTube's answer, but keep none of it.
-      if (error instanceof TransientRefusal) return c.json(error.detail);
+      if (error instanceof TransientRefusal) {
+        lastRefusalAt = Date.now();
+        return c.json(error.detail);
+      }
       return c.json(
         {
           error: "upstream",
@@ -259,7 +288,10 @@ export function apiRoutes(
       if (row) found.set(id, row);
       else if (mode === "refresh" || !recentlyFailed(id)) missing.push(id);
     }
-    if (mode !== "only") {
+    // Under a fresh refusal wall, a list load asks nothing new: serving
+    // what is on hand (above) is enough, and asking again only deepens it.
+    const askMissing = mode !== "only" && !inRefusalCooldown();
+    if (askMissing) {
       await mapLimited(missing, BATCH_CONCURRENCY, (id) =>
         loadSummary(id, mode).then(
           (v) => found.set(id, v),

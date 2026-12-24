@@ -155,8 +155,13 @@ export function VideoCardThumbnailInteractive({
     router.prefetch(href.split("?")[0] ?? href);
   }, [pointerInside, dwellOk, router, href]);
 
+  // A hover preview must never ask YouTube for a fresh player response:
+  // sweeping a shelf used to burn a serialized player ask (and identity
+  // draws) per card hovered, which is what tripped the bot-check wall
+  // that then blocked a real viewer on another device. Cache-only: the
+  // preview plays from an already-warmed page, or not at all.
   const detailQuery = trpc.video.detail.useQuery(
-    { videoId },
+    { videoId, cacheOnly: true },
     { enabled: queryEnabled, staleTime: 5 * 60_000 },
   );
 

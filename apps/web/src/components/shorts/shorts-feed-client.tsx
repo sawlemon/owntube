@@ -355,15 +355,19 @@ export function ShortsFeedClient({
     }
   }, [items.length, feed.hasNextPage, feed.isFetchingNextPage, loadMore]);
 
-  // Fetch the video pages (with their signed playback URLs) for the next few
+  // Warm the video pages (with their signed playback URLs) for the next few
   // shorts so scrolling forward,
   // including a quick double-swipe past the immediate next slide, starts
-  // playback without waiting. Detail queries still fresh in cache are reused,
-  // so re-running this on every active-index change is cheap.
+  // playback without waiting. Cache-only: a prefetch must never spend a
+  // fresh player ask (and identity draws) that then blocks a real viewer;
+  // the slide's own query loads for real when it becomes active. Detail
+  // queries still fresh in cache are reused, so re-running this on every
+  // active-index change is cheap.
   useEffect(() => {
     for (let offset = 1; offset <= SHORTS_DETAIL_PREFETCH_AHEAD; offset++) {
       const id = items[activeIndex + offset]?.videoId;
-      if (id) void utils.video.detail.prefetch({ videoId: id });
+      if (id)
+        void utils.video.detail.prefetch({ videoId: id, cacheOnly: true });
     }
   }, [items, activeIndex, utils.video.detail]);
 
