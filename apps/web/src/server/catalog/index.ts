@@ -138,12 +138,17 @@ export async function fetchVideoTopics(
   return { tags: d.keywords ?? [], category: d.category };
 }
 
-/** A video page with signed playback URLs; throws why YouTube will not play it. */
+/**
+ * A video page with signed playback URLs; throws why YouTube will not play it.
+ * `input.cacheOnly` (or `opts.cache === "only"`) reads the gateway's cache
+ * without asking YouTube, for previews/prefetch.
+ */
 export async function fetchVideoDetail(
-  input: { videoId: string },
+  input: { videoId: string; cacheOnly?: boolean },
   opts: CacheMode = {},
 ): Promise<VideoDetail> {
-  const d = await call(() => gateway().video(input.videoId, opts));
+  const effective: CacheMode = input.cacheOnly ? { cache: "only" } : opts;
+  const d = await call(() => gateway().video(input.videoId, effective));
   throwIfUnplayable(d);
   const signed = await signedVideoPage(d.videoId, {
     live: d.live === "live" || d.live === "post-live",

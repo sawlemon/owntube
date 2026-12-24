@@ -389,13 +389,21 @@ export class PlaybackSessions {
    * A player response for the session: the one the video page just got when
    * there is one (`YouTube.playable` shares answers), or a new one when the
    * session's URLs stopped working (`fresh`) or SABR asks (`reloadToken`).
+   * A viewer opening a video is interactive: its ask jumps ahead of any
+   * queued background ask, so a second viewer is not stuck behind previews.
+   * Forced re-asks stay background — they serve a stream already playing.
    */
   async #resolve(
     videoId: string,
     options: { reloadToken?: string; fresh?: boolean } = {},
   ) {
+    const priority =
+      options.fresh || options.reloadToken ? "background" : "interactive";
     // VISIONOS, or WEB for what VISIONOS refuses (WEB's VOD formats are SABR-only: the session streams over SABR).
-    const result = await this.#youtube.playable(videoId, options);
+    const result = await this.#youtube.playable(videoId, {
+      ...options,
+      priority,
+    });
     if (result.unplayable) throw new Unavailable(result.unplayable);
     const details = result.raw.videoDetails;
     const isLive = Boolean(details?.isLive || details?.isPostLiveDvr);
