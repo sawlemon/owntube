@@ -35,7 +35,7 @@ const FAILED_FOR = HOUR;
  * are not held — a viewer who clicked must be able to ride the wall out —
  * but they pass through the player layer's own wall/reuse gates.
  */
-const REFUSAL_COOLDOWN = 2 * MINUTE;
+const REFUSAL_COOLDOWN = MINUTE;
 
 /**
  * YouTube refusing *this client* for now (rate limit, "try again later", bot
