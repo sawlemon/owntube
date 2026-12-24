@@ -1163,13 +1163,17 @@ export function PlayerChrome({
                 ) : null}
 
                 {/* Cinema mode is meaningless in fullscreen (the player already
-                  fills the screen), so hide the toggle while fullscreen. */}
-                {!touch && !miniMode && !shortsMode && !fsActive ? (
+                  fills the screen), so hide the toggle while fullscreen.
+                  On touch it stays in the row too (tablet widths widen the
+                  player beside the sidebar); on phones the watch context
+                  keeps it off, so showing it there would be a dead button. */}
+                {!miniMode && !shortsMode && !fsActive ? (
                   <button
                     type="button"
                     onClick={() => onToggleCinema()}
                     className={cn(
                       "hidden h-9 w-9 items-center justify-center rounded-full transition hover:bg-white/15 sm:flex",
+                      touch && cinemaMode && "bg-white/15",
                     )}
                     aria-label={
                       cinemaMode ? "Exit cinema mode" : "Enter cinema mode"
@@ -1259,6 +1263,8 @@ export function PlayerChrome({
           onTogglePip={() => adapter.togglePictureInPicture()}
           fsActive={fsActive}
           onToggleFs={toggleFs}
+          cinemaMode={cinemaMode}
+          onToggleCinema={onToggleCinema}
           videoId={videoId}
           isAuthed={tvsEnabled}
           onSentToTv={setSentToTv}
@@ -1371,6 +1377,8 @@ function PlayerMobileMenu({
   shellRef,
   fsActive,
   onToggleFs,
+  cinemaMode = false,
+  onToggleCinema,
 }: Pick<
   ComponentProps<typeof SettingsMenu>,
   "quality" | "audio" | "captions" | "rate" | "setRate"
@@ -1399,13 +1407,20 @@ function PlayerMobileMenu({
   fsActive: boolean;
   /** Toggle element fullscreen (falls back to Apple's player on iPhone). */
   onToggleFs: () => void | Promise<void>;
+  /** Theater (cinema) mode toggle, as listed on touch where the desktop pill is absent. */
+  cinemaMode?: boolean;
+  onToggleCinema?: () => void;
   /** The element that goes fullscreen — the sheet portals into it so it also paints there. */
   shellRef: React.RefObject<HTMLElement | null>;
 }) {
   const onClose = () => onOpenChange(false);
   const hasTvTargets = useHasTvTargets({ adapter, videoId, isAuthed });
   const hasActions =
-    Boolean(nextUp) || canPip || hasTvTargets || muted !== undefined;
+    Boolean(nextUp) ||
+    canPip ||
+    hasTvTargets ||
+    muted !== undefined ||
+    Boolean(onToggleCinema);
   return (
     <Sheet
       open={open}
@@ -1490,6 +1505,27 @@ function PlayerMobileMenu({
                 )}
               >
                 {pipActive ? "On" : "Off"}
+              </span>
+            </button>
+          ) : null}
+          {onToggleCinema ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onToggleCinema();
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 hover:bg-white/10"
+              aria-pressed={cinemaMode}
+            >
+              <span>Theater mode</span>
+              <span
+                className={cn(
+                  "text-xs",
+                  cinemaMode ? "text-[hsl(var(--primary))]" : "text-zinc-400",
+                )}
+              >
+                {cinemaMode ? "On" : "Off"}
               </span>
             </button>
           ) : null}
