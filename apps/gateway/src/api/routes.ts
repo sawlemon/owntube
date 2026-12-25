@@ -49,6 +49,14 @@ export function isTransientRefusal(d: VideoDetail): boolean {
   );
 }
 
+/** Search pacing tripped: try again in a moment. Answered 429, uncached. */
+export class SearchRateLimited extends Error {
+  constructor() {
+    super("search rate limited; try again in a moment");
+    this.name = "SearchRateLimited";
+  }
+}
+
 /** A transient refusal, thrown so the cache keeps (and serves) what it had. */
 export class TransientRefusal extends Error {
   readonly detail: VideoDetail;
@@ -230,6 +238,8 @@ export function apiRoutes(
     } catch (error) {
       if (error instanceof NotCached)
         return c.json({ error: "not cached" }, 404);
+      if (error instanceof SearchRateLimited)
+        return c.json({ error: "rate limited", reason: error.message }, 429);
       // Nothing better on hand: show YouTube's answer, but keep none of it.
       if (error instanceof TransientRefusal) {
         lastRefusalAt = Date.now();
@@ -335,6 +345,35 @@ export function apiRoutes(
     );
   });
 
+  // Search pacing: an uncached search page may start at most once per
+  // SEARCH_COOLDOWN_MS, pool-wide. A scrolling session used to fetch page
+  // after page in a burst and trip the bot-check wall playback shares;
+  // the web UI now only asks on explicit Load more clicks, and this bound
+  // stops any other caller (double-clicks, two devices, retries) from
+  // doing the burst anyway. Cached pages answer instantly regardless.
+  const SEARCH_COOLDOWN_MS = 2_000;
+  let lastSearchAskAt = 0;
+
+  const searchPage = async (
+    c: Context,
+    key: string,
+    load: () => Promise<unknown>,
+  ) => {
+    const asked = c.req.query("cache");
+    const mode: CacheMode =
+      asked === "only" || asked === "refresh" ? asked : "normal";
+    if (mode === "normal") {
+      const now = Date.now();
+      if (now - lastSearchAskAt < SEARCH_COOLDOWN_MS) {
+        const held = cache.peek(key, POLICY.search.stale);
+        if (held) return held.value as unknown;
+        throw new SearchRateLimited();
+      }
+      lastSearchAskAt = now;
+    }
+    return cached(c, "search", key, load);
+  };
+
   app.get("/api/search", (c) => {
     const q = z.string().trim().min(1).max(200).safeParse(c.req.query("q"));
     const date = uploadDateSchema.optional().safeParse(c.req.query("date"));
@@ -343,7 +382,7 @@ export function apiRoutes(
     const next = continuation(c);
     const uploadDate = date.data;
     return answer(c, () =>
-      cached(c, "search", `${q.data}:${uploadDate ?? ""}:${next ?? ""}`, () =>
+      searchPage(c, `${q.data}:${uploadDate ?? ""}:${next ?? ""}`, () =>
         catalog.search(q.data, {
           ...(uploadDate ? { uploadDate } : {}),
           ...(next ? { continuation: next } : {}),

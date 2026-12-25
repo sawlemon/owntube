@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   SEARCH_GRID_CLASS,
   SearchShortsRowItem,
@@ -25,9 +25,12 @@ type Page = { videos: UnifiedVideo[]; shorts: UnifiedVideo[] };
 
 /**
  * Every result in one grid, so pages run on without gaps between them: the
- * first page, then the rest a YouTube page at a time as the end comes near,
- * each fetched one page ahead. A sort applies within each page: YouTube's
- * order across pages is its own.
+ * first page, then one YouTube page per explicit "Load more" click. There
+ * is deliberately no scroll-triggered fetching or prefetch-ahead here:
+ * each further page is a fresh upstream search call, and auto-loading them
+ * while scrolling burned the shared bot-check budget that playback needs
+ * (live 2026-12-25: a search session exhausted player asks). A sort
+ * applies within each page: YouTube's order across pages is its own.
  */
 export function SearchResultsGrid({
   query,
@@ -35,9 +38,8 @@ export function SearchResultsGrid({
   videos,
   continuation,
 }: SearchResultsGridProps) {
-  const sentinelRef = useRef<HTMLDivElement | null>(null);
-  // Pages after the first that are on screen. One more than that is fetched
-  // ahead, so scrolling on shows it at once.
+  // Pages after the first that the viewer has explicitly asked to see.
+  // Fetching happens only on that click (see below), never on scroll.
   const [shown, setShown] = useState(0);
   const results = trpc.search.videos.useInfiniteQuery(
     { q: query },
@@ -66,41 +68,25 @@ export function SearchResultsGrid({
     ];
   }, [videos, results.data?.pages, visible, sort]);
 
-  // Keep one page in hand beyond what is shown.
-  const { hasNextPage, isFetching, isError, fetchNextPage } = results;
-  useEffect(() => {
-    if (
-      fetched > 0 &&
-      fetched <= shown &&
-      hasNextPage &&
-      !isFetching &&
-      !isError
-    )
-      void fetchNextPage();
-  }, [fetched, shown, hasNextPage, isFetching, isError, fetchNextPage]);
-
+  const { hasNextPage, isFetching, isError } = results;
   const hasMore =
     continuation !== null && (visible < fetched || hasNextPage !== false);
-  const waiting = shown > visible; // scrolled past what has arrived
-  const canShowMore = hasMore && !waiting;
-  const showMoreRef = useRef(() => {});
-  showMoreRef.current = () => {
-    if (canShowMore) setShown(visible + 1);
-  };
+  const waiting = shown > visible; // clicked more than has arrived
+  const canShowMore = hasMore && !waiting && !isError;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-observe after each page so a sentinel still in view keeps showing more.
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el || !canShowMore) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) showMoreRef.current();
-      },
-      { root: null, rootMargin: "800px 0px", threshold: 0 },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [canShowMore, visible]);
+  // One explicit click = one more page. If the next page is already in
+  // hand (a retry landed it), just reveal it; otherwise fetch exactly one.
+  // No prefetch-ahead, no scroll trigger: upstream search calls are the
+  // scarce resource playback shares.
+  const loadMore = () => {
+    if (!canShowMore) return;
+    if (visible < fetched) {
+      setShown(visible + 1);
+    } else {
+      setShown(visible + 1);
+      void results.fetchNextPage();
+    }
+  };
 
   return (
     <>
@@ -122,26 +108,32 @@ export function SearchResultsGrid({
         ))}
       </ul>
 
-      <div ref={sentinelRef} className="h-1 w-full" aria-hidden />
-
-      {waiting && !isError ? (
-        <p className="text-center text-sm text-[hsl(var(--muted-foreground))]">
-          Loading more…
-        </p>
-      ) : isError && (waiting || visible === fetched) ? (
+      {isError ? (
         <div className="flex flex-col items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
           <p>Couldn&apos;t load more results.</p>
           <button
             type="button"
+            disabled={isFetching}
             onClick={() =>
               void (results.data ? results.fetchNextPage() : results.refetch())
             }
-            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))]"
+            className="rounded-md border border-[hsl(var(--border))] px-3 py-1.5 text-[hsl(var(--foreground))] hover:bg-[hsl(var(--muted))] disabled:opacity-50"
           >
-            Try again
+            {isFetching ? "Trying again…" : "Try again"}
           </button>
         </div>
-      ) : continuation !== null && results.isSuccess && !hasMore ? (
+      ) : hasMore ? (
+        <div className="flex justify-center pt-2">
+          <button
+            type="button"
+            disabled={waiting || isFetching}
+            onClick={loadMore}
+            className="rounded-md border border-[hsl(var(--border))] bg-[hsl(var(--card))] px-4 py-2 text-sm font-medium text-[hsl(var(--foreground))] transition hover:bg-[hsl(var(--muted))] disabled:opacity-50"
+          >
+            {waiting || isFetching ? "Loading more…" : "Load more"}
+          </button>
+        </div>
+      ) : continuation !== null && results.isSuccess ? (
         <p className="text-center text-sm text-[hsl(var(--muted-foreground))]">
           No more results
         </p>
