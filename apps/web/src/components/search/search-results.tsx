@@ -95,7 +95,7 @@ export async function SearchResults({ query, sort }: SearchResultsProps) {
           className="block text-sm text-[hsl(var(--muted-foreground))]"
           aria-live="polite"
         >
-          {/* No count: more results load as the page scrolls. */}
+          {/* No count: further pages load only on an explicit click. */}
           Results for{" "}
           <span className="font-medium text-[hsl(var(--foreground))]">
             &ldquo;{query}&rdquo;

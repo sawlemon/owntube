@@ -13,6 +13,7 @@ import type {
   VideoCommentsResult,
   VideoDetail,
 } from "@/server/catalog/types";
+import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamAgeRestrictedError } from "@/server/errors/upstream-age-restricted";
 import { UpstreamLiveUpcomingError } from "@/server/errors/upstream-live-upcoming";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
@@ -46,6 +47,7 @@ export type CacheMode = { cache?: "only" | "refresh" };
 function rethrow(error: unknown): never {
   if (isNotCached(error)) throw new CatalogNotCachedError("not cached");
   if (error instanceof GatewayError) {
+    if (error.status === 429) throw new RateLimitExceededError(error.message);
     if (error.status === 400)
       throw new UpstreamVideoUnavailableError("This link is not valid.");
     throw new UpstreamUnavailableError(
@@ -199,6 +201,12 @@ export async function fetchVideoComments(
   };
 }
 
+/** Videos shown per search page in the UI. Upstream returns a full page
+ * per ask regardless; slicing here only bounds what renders, the saving
+ * comes from fetching further pages only on explicit Load more clicks
+ * (see search-results-grid) and the gateway's search cooldown. */
+export const SEARCH_PAGE_SIZE = 15;
+
 export async function searchVideos(
   input: SearchVideosInput,
 ): Promise<SearchVideosResult> {
@@ -208,9 +216,10 @@ export async function searchVideos(
       ...(input.continuation ? { continuation: input.continuation } : {}),
     }),
   );
-  const videos = page.videos.map(toUnifiedVideo);
+  const limit = input.limit ?? SEARCH_PAGE_SIZE;
+  const videos = page.videos.map(toUnifiedVideo).slice(0, limit);
   return {
-    videos: input.limit ? videos.slice(0, input.limit) : videos,
+    videos,
     channels: page.channels.map(toUnifiedChannel),
     continuation: page.continuation ?? null,
   };
