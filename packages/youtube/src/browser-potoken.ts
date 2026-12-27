@@ -1,3 +1,6 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { createServer } from "node:net";
 import { type Browser, chromium, type Page } from "playwright-core";
 import {
   fetchShortIntegrityToken,
@@ -11,6 +14,8 @@ import {
 const HOME = "https://www.youtube.com/";
 const TIMEOUT_MS = 25_000;
 const IDLE_CLOSE_MS = 10 * 60_000;
+const LIGHTPANDA_PATH = "/usr/local/bin/lightpanda";
+const STOP_TIMEOUT_MS = 2_000;
 /** At most one forced browser-session refresh per verdict (TypeType's 30 s). */
 const FORCED_REFRESH_COOLDOWN_MS = 30_000;
 
@@ -38,11 +43,13 @@ type BotGuardGlobal = typeof globalThis & {
  * the network; the challenge, interpreter and integrity token come through
  * the gateway's egress fetch, and the page itself only computes BotGuard's
  * VM and PO-token signature. This is the real-browser replacement for
- * JSDOM's fake canvas, which YouTube stopped accepting.
+ * JSDOM's fake canvas, which YouTube stopped accepting: Lightpanda (a small
+ * Zig browser with V8 and CDP) when installed, otherwise Chromium.
  */
 export class BrowserPoTokenMinter implements PoTokenProvider {
   #browser: Browser | undefined;
   #launching: Promise<Browser> | undefined;
+  #browserProcess: ChildProcess | undefined;
   #active: Session | undefined;
   #creating: Promise<Session> | undefined;
   #retired: Session[] = [];
@@ -181,32 +188,23 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     this.#retired = [];
     const browser = this.#browser;
     this.#browser = undefined;
+    const child = this.#browserProcess;
+    this.#browserProcess = undefined;
     await active?.page.close().catch(() => {});
     await Promise.all(retired.map((s) => s.page.close().catch(() => {})));
     await browser?.close().catch(() => {});
+    if (child) await stopProcess(child);
   }
 
   async #getBrowser(): Promise<Browser> {
     if (this.#browser?.isConnected()) return this.#browser;
     if (!this.#launching) {
-      const launch = chromium
-        .launch({
-          executablePath:
-            process.env.OWNTUBE_CHROMIUM_PATH || "/usr/bin/chromium",
-          headless: !process.env.DISPLAY,
-          args: [
-            "--no-sandbox",
-            "--disable-dev-shm-usage",
-            "--disable-blink-features=AutomationControlled",
-          ],
-          timeout: TIMEOUT_MS,
-        })
-        .then((browser) => {
-          browser.on("disconnected", () => {
-            if (this.#browser === browser) this.#browser = undefined;
-          });
-          return browser;
+      const launch = this.#launchBrowser().then((browser) => {
+        browser.on("disconnected", () => {
+          if (this.#browser === browser) this.#browser = undefined;
         });
+        return browser;
+      });
       this.#launching = launch;
       launch.then(
         (browser) => {
@@ -219,6 +217,73 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
       );
     }
     return this.#launching;
+  }
+
+  async #launchBrowser(): Promise<Browser> {
+    const chromiumPath = process.env.OWNTUBE_CHROMIUM_PATH;
+    if (!chromiumPath) {
+      const lightpanda = process.env.OWNTUBE_LIGHTPANDA_PATH || LIGHTPANDA_PATH;
+      if (existsSync(lightpanda)) return this.#launchLightpanda(lightpanda);
+    }
+    return chromium.launch({
+      executablePath: chromiumPath || "/usr/bin/chromium",
+      headless: !process.env.DISPLAY,
+      args: [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-blink-features=AutomationControlled",
+      ],
+      timeout: TIMEOUT_MS,
+    });
+  }
+
+  async #launchLightpanda(path: string): Promise<Browser> {
+    const port = await freePort();
+    let stderr = "";
+    const child = spawn(
+      path,
+      [
+        "serve",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--log-level",
+        "error",
+      ],
+      {
+        env: { ...process.env, LIGHTPANDA_DISABLE_TELEMETRY: "true" },
+        stdio: ["ignore", "ignore", "pipe"],
+      },
+    );
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-1000);
+    });
+    let spawnError: Error | undefined;
+    child.once("error", (error) => {
+      spawnError = error;
+    });
+    try {
+      await waitForCdp(
+        port,
+        child,
+        () => spawnError,
+        () => stderr,
+      );
+      const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+      this.#browserProcess = child;
+      browser.once("disconnected", () => {
+        if (this.#browserProcess === child) {
+          this.#browserProcess = undefined;
+          void stopProcess(child);
+        }
+      });
+      return browser;
+    } catch (error) {
+      this.#browserProcess = undefined;
+      await stopProcess(child);
+      throw error;
+    }
   }
 
   async #create(visitorData: string | undefined): Promise<Session> {
@@ -302,6 +367,74 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
       throw error;
     }
   }
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (typeof address !== "object" || address === null) {
+        server.close();
+        reject(new Error("potoken: no free port"));
+        return;
+      }
+      const { port } = address;
+      server.close((error) => (error ? reject(error) : resolve(port)));
+    });
+  });
+}
+
+function stopProcess(child: ChildProcess): Promise<void> {
+  if (
+    child.exitCode !== null ||
+    child.signalCode !== null ||
+    child.pid === undefined
+  )
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolve();
+    }, STOP_TIMEOUT_MS);
+    timer.unref();
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.kill("SIGTERM");
+  });
+}
+
+async function waitForCdp(
+  port: number,
+  child: ChildProcess,
+  spawnError: () => Error | undefined,
+  stderr: () => string,
+): Promise<void> {
+  const deadline = Date.now() + TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const error = spawnError();
+    if (error)
+      throw new Error(`potoken: Lightpanda spawn failed: ${error.message}`);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      const detail = stderr().trim();
+      throw new Error(
+        `potoken: Lightpanda exited before CDP was ready${detail ? `: ${detail}` : ""}`,
+      );
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      if (res.ok) return;
+    } catch {
+      // The CDP server is still starting.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("potoken: Lightpanda CDP timed out");
 }
 
 async function runBotGuardInPage(args: {

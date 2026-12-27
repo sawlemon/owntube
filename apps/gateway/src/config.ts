@@ -27,7 +27,7 @@ const configSchema = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
-  /** Real-browser BotGuard in the gateway, enabled only when Chromium is installed. */
+  /** Real-browser BotGuard in the gateway, plus the Lightpanda browser (or Chromium) it launches. */
   poBrowser: z
     .enum(["true", "false"])
     .default("false")
