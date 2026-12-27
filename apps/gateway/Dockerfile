@@ -13,13 +13,32 @@ COPY packages/playback/package.json packages/playback/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
 RUN pnpm install --frozen-lockfile --prod --filter gateway...
 
+FROM node:24-bookworm-slim AS browser
+ARG TARGETARCH
+ARG LIGHTPANDA_VERSION=1.0.11
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+  case "${TARGETARCH}" in \
+    amd64) asset=lightpanda-x86_64-linux; sha256=8734662871929c56651670a4ce382d5a08e8aa701db5cff333fff8296a1ec120 ;; \
+    arm64) asset=lightpanda-aarch64-linux; sha256=8b0f4797f8a9f90bcfa8e76b7bf05603395df282cd9fd171df0d522a792de43e ;; \
+    *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+  esac; \
+  curl -fsSL "https://github.com/lightpanda-io/browser/releases/download/${LIGHTPANDA_VERSION}/${asset}" \
+    -o /tmp/lightpanda; \
+  echo "${sha256}  /tmp/lightpanda" | sha256sum -c -; \
+  install -m 0755 /tmp/lightpanda /usr/local/bin/lightpanda; \
+  rm /tmp/lightpanda
+
 FROM node:24-bookworm-slim
 WORKDIR /app
-ENV NODE_ENV=production
-# One system Chromium, started lazily by the gateway; no separate browser daemon.
-# `--disable-dev-shm-usage` is passed at launch, so no extra shm mount is required.
-RUN apt-get update && apt-get install -y --no-install-recommends chromium ca-certificates \
+ENV NODE_ENV=production \
+  LIGHTPANDA_DISABLE_TELEMETRY=true
+# Lightpanda (a small headless browser over CDP) is started lazily by the
+# gateway for BotGuard PO tokens; no Chromium or separate browser daemon.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/*
+COPY --from=browser /usr/local/bin/lightpanda /usr/local/bin/lightpanda
 COPY --from=deps /app /app
 COPY tsconfig.node.json ./
 COPY packages/youtube/src packages/youtube/src
