@@ -10,6 +10,7 @@ import {
 } from "@owntube/contracts/model";
 import type { Catalog } from "@owntube/youtube/catalog";
 import type { KidsAudience, KidsCatalog } from "@owntube/youtube/kids";
+import { recordGatewayRefusalCooldown } from "@owntube/youtube/metrics";
 import type { MusicCatalog } from "@owntube/youtube/music";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
@@ -98,7 +99,7 @@ const POLICY = {
     // An entry holding a transient refusal (kept before they were refused
     // storage) counts as expired, so it is asked again.
     ttl: (v: VideoDetail) =>
-      isTransientRefusal(v) ? 0 : v.live === "none" ? 30 * MINUTE : MINUTE,
+      isTransientRefusal(v) ? 0 : v.live === "none" ? 60 * MINUTE : MINUTE,
     stale: 24 * HOUR,
   },
   channel: { ttl: 30 * MINUTE, stale: 24 * HOUR },
@@ -183,13 +184,27 @@ export function apiRoutes(
   const videoPage = (
     id: string,
     mode: CacheMode = "normal",
-    priority?: "interactive" | "background",
+    priority: "interactive" | "background" = "interactive",
   ) => {
-    if (mode === "normal" && inRefusalCooldown()) {
+    if (
+      inRefusalCooldown() &&
+      (mode === "normal" || priority === "background")
+    ) {
       const held = cache.peek<VideoDetail>(`video:${id}`, POLICY.video.stale);
       if (held) return Promise.resolve(held.value);
-      // Nothing on hand: fall through and ask (the caller gets the refusal,
-      // uncached), rather than inventing an answer.
+      if (priority === "background") {
+        // Nothing on hand and the wall is up: fail closed without asking
+        // upstream. The refusal is not stored; a later request after the
+        // cooldown may ask again.
+        if (lastRefusal)
+          return Promise.reject(
+            new TransientRefusal({ ...lastRefusal, videoId: id }),
+          );
+        return Promise.reject(new Error("YouTube refusal cooldown active"));
+      }
+      // Interactive: fall through and ask (the caller gets the refusal,
+      // uncached), rather than inventing an answer. The player layer's own
+      // wall and server-directed cooldown still bound the ask.
     }
     return cache.get(
       `video:${id}`,
@@ -204,14 +219,22 @@ export function apiRoutes(
     );
   };
 
-  // List rows: `summary:<id>`, loaded from (and alongside) the video page.
+  // List rows: `summary:<id>`, loaded through `/next` metadata only — a list
+  // never invokes the player or a full video page.
   const summaryKey = (id: string) => `summary:${id}`;
   const loadSummary = (id: string, mode: CacheMode = "normal") =>
     cache.get(
       summaryKey(id),
       POLICY.summary.ttl,
       POLICY.summary.stale,
-      () => videoPage(id, mode).then(summaryOf),
+      async () => {
+        const summary =
+          typeof catalog.summary === "function"
+            ? await catalog.summary(id)
+            : undefined;
+        if (!summary) throw new Error(`no summary for ${id}`);
+        return summary;
+      },
       mode,
     );
   /** A row on hand: from its own entry or a cached video page, the newer. */
@@ -232,9 +255,11 @@ export function apiRoutes(
   };
 
   /** When a transient refusal last passed through with nothing on hand. */
-  let lastRefusalAt = 0;
+  let lastRefusalAt: number | undefined;
+  let lastRefusal: VideoDetail | undefined;
   const inRefusalCooldown = () =>
-    lastRefusalAt > 0 && Date.now() - lastRefusalAt < REFUSAL_COOLDOWN;
+    lastRefusalAt !== undefined &&
+    Date.now() - lastRefusalAt < REFUSAL_COOLDOWN;
 
   const answer = async (c: Context, work: () => Promise<unknown>) => {
     try {
@@ -246,7 +271,12 @@ export function apiRoutes(
         return c.json({ error: "rate limited", reason: error.message }, 429);
       // Nothing better on hand: show YouTube's answer, but keep none of it.
       if (error instanceof TransientRefusal) {
-        lastRefusalAt = Date.now();
+        if (!inRefusalCooldown()) {
+          const at = Date.now();
+          lastRefusalAt = at;
+          lastRefusal = error.detail;
+          recordGatewayRefusalCooldown(at + REFUSAL_COOLDOWN);
+        }
         return c.json(error.detail);
       }
       return c.json(
@@ -269,20 +299,30 @@ export function apiRoutes(
   app.get("/api/video/:id", (c) => {
     const id = c.req.param("id");
     if (!VIDEO_ID.test(id)) return c.json({ error: "bad video id" }, 400);
+    const priorityParam = c.req.query("priority");
+    if (
+      priorityParam !== undefined &&
+      priorityParam !== "interactive" &&
+      priorityParam !== "background"
+    )
+      return c.json({ error: "bad priority" }, 400);
+    // A video page is the viewer opening it by default: interactive, so a
+    // background wall does not lock them out. Callers with non-viewer intent
+    // (warmers, prefetchers) pass `priority=background`.
+    const priority = priorityParam ?? "interactive";
     const asked = c.req.query("cache");
     const mode: CacheMode =
       asked === "only" || asked === "refresh" ? asked : "normal";
-    // A video page is the viewer opening it: interactive, so a background
-    // wall does not lock them out.
-    return answer(c, () => videoPage(id, mode, "interactive"));
+    return answer(c, () => videoPage(id, mode, priority));
   });
 
-  // Summaries for a list of ids (queue, history, saved, playlists). Any row
-  // on hand is served as it is: a list never sends YouTube more than its
-  // unseen ids (a long playlist once refreshed hundreds of video pages behind
-  // a page view and drew YouTube's rate limit, 2026-12-02). Ids YouTube will
-  // not describe are left out (and not asked again for a while); the caller
-  // keeps what it stored.
+  // Summaries for a list of ids (queue, history, saved, playlists). Always
+  // background and metadata-only (`/next`, never the player): any row on hand
+  // is served as it is, and a list never sends YouTube more than its unseen
+  // ids (a long playlist once refreshed hundreds of video pages behind a page
+  // view and drew YouTube's rate limit, 2026-12-02). Ids YouTube will not
+  // describe are left out (and not asked again for a while); the caller keeps
+  // what it stored.
   app.get("/api/videos", async (c) => {
     const ids = [
       ...new Set((c.req.query("ids") ?? "").split(",").filter(Boolean)),

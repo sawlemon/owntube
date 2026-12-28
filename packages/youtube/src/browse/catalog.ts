@@ -9,9 +9,10 @@ import type {
   Storyboard,
   UploadDate,
   VideoDetail,
+  VideoSummary,
 } from "@owntube/contracts/model";
 import { Constants, type Innertube, YT, YTNodes } from "youtubei.js";
-import type { Unplayable } from "../playability.ts";
+import { refusesSession, type Unplayable } from "../playability.ts";
 import type { RawFormat, RawPlayerResponse } from "../player.ts";
 import { toImages } from "./images.ts";
 import {
@@ -57,8 +58,6 @@ export type PlayerSource = (
   priority?: "interactive" | "background",
 ) => Promise<{ raw: RawPlayerResponse; unplayable: Unplayable | null }>;
 
-const OPTIONAL_VIDEO_PAGE_TIMEOUT_MS = 3_000;
-
 export async function optionalWithin<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -97,28 +96,36 @@ export class Catalog {
     priority?: "interactive" | "background",
   ): Promise<VideoDetail> {
     const yt = await this.#yt();
-    const [player, next, web] = await Promise.all([
-      this.#player(videoId, priority),
-      yt.actions.execute("/next", {
-        videoId,
-        racyCheckOk: true,
-        contentCheckOk: true,
-      }),
-      // Only for the microformat: WEB's player response carries the exact publish
-      // time (and a stream's start) even when it will not play without a token.
-      // It is optional metadata, so a slow WEB response must not hold the playable
-      // page behind the egress timeout.
-      optionalWithin(
-        yt.getBasicInfo(videoId, { client: "WEB" }),
-        OPTIONAL_VIDEO_PAGE_TIMEOUT_MS,
-      ),
-    ]);
+    // Ask the player first: when YouTube is refusing this session (bot check,
+    // sign-in wall, "try again later") or the wall answered for it, the page's
+    // metadata is not worth a second upstream request. Played videos and
+    // video-specific refusals (members-only, unavailable, …) still get `/next`.
+    const player = await this.#player(videoId, priority);
+    const fetchNext =
+      player.unplayable === null || !refusesSession(player.unplayable);
+    const next = fetchNext
+      ? await yt.actions
+          .execute("/next", {
+            videoId,
+            racyCheckOk: true,
+            contentCheckOk: true,
+          })
+          .catch(() => undefined)
+      : undefined;
     // youtubei.js's own page model, over our player response and its page data.
-    const info = new YT.VideoInfo(
-      [{ success: true, status_code: 200, data: player.raw as never }, next],
-      yt.actions,
-      "",
-    );
+    // Metadata from the primary player response and `/next` is optional: an
+    // absent or malformed page must not fail the video.
+    const playerPage = {
+      success: true,
+      status_code: 200,
+      data: player.raw as never,
+    };
+    let info: YT.VideoInfo;
+    try {
+      info = new YT.VideoInfo([playerPage, next] as never, yt.actions, "");
+    } catch {
+      info = new YT.VideoInfo([playerPage, undefined] as never, yt.actions, "");
+    }
     const b = info.basic_info;
     const owner = (
       info.secondary_info as YTNodes.VideoSecondaryInfo | undefined
@@ -135,14 +142,15 @@ export class Catalog {
         : b.is_post_live_dvr
           ? "post-live"
           : "none";
+    // The primary player response's microformat (when present) carries exact
+    // publish/start times and category; `/next` gives a day-precision date.
     const published = publishedOf(
-      web?.basic_info.publish_date ?? b.publish_date,
+      b.publish_date ?? b.upload_date,
       primary?.published?.toString(),
     );
-    const start = web?.basic_info.start_timestamp ?? b.start_timestamp;
+    const start = b.start_timestamp;
     const startsAt = start ? new Date(start).getTime() : undefined;
-    // The microformat (WEB's answer) carries the category; our own client's often does not.
-    const category = web?.basic_info.category ?? b.category ?? undefined;
+    const category = b.category ?? undefined;
     const unplayable = player.unplayable;
     const related = collectItems(info.watch_next_feed ?? []).videos;
     const formats = player.raw.streamingData?.adaptiveFormats ?? [];
@@ -200,6 +208,110 @@ export class Catalog {
       unplayable: unplayable
         ? { kind: unplayable.kind, reason: unplayable.reason }
         : null,
+    };
+  }
+
+  /**
+   * A list-row summary from the watch page's `/next` metadata alone. Never
+   * asks the player: list loads (queue, history, saved, playlists) must not
+   * spend `/player` calls on ids no one has opened. Returns undefined when the
+   * page carries no usable video metadata; callers leave that id out.
+   */
+  async summary(videoId: string): Promise<VideoSummary | undefined> {
+    const yt = await this.#yt();
+    let next: Awaited<ReturnType<Innertube["actions"]["execute"]>> | undefined;
+    try {
+      next = await yt.actions.execute("/next", {
+        videoId,
+        racyCheckOk: true,
+        contentCheckOk: true,
+      });
+    } catch {
+      return undefined;
+    }
+    // A page model needs a player page; this synthetic OK shell carries no
+    // player data and triggers no request. The real metadata is `/next`'s.
+    let info: YT.VideoInfo;
+    try {
+      info = new YT.VideoInfo(
+        [
+          {
+            success: true,
+            status_code: 200,
+            data: {
+              playabilityStatus: { status: "OK" },
+              videoDetails: { videoId },
+            } as never,
+          },
+          next,
+        ] as never,
+        yt.actions,
+        "",
+      );
+    } catch {
+      return undefined;
+    }
+    const primary = info.primary_info as YTNodes.VideoPrimaryInfo | undefined;
+    const owner = (
+      info.secondary_info as YTNodes.VideoSecondaryInfo | undefined
+    )?.owner;
+    const title = primary?.title?.toString();
+    if (!title) return undefined;
+    const collaborators = collaboratorsFrom(owner?.author.endpoint);
+    const channelId = owner?.author.id;
+    const channelName = owner?.author.name;
+    const channel = collaborators[0]
+      ? {
+          channelId: collaborators[0].channelId,
+          name: collaborators[0].name,
+          avatars: collaborators[0].avatars,
+        }
+      : channelId && channelName
+        ? {
+            channelId,
+            name: channelName,
+            avatars: toImages(owner?.author.thumbnails),
+          }
+        : undefined;
+    const badges = (primary?.badges ?? [])
+      .map((b) => b.label?.toString() ?? "")
+      .join(" ");
+    const live =
+      /(?:^|\s)live(?:\s|$)/i.test(badges) || primary?.view_count?.is_live
+        ? "live"
+        : /upcoming|premiere/i.test(badges)
+          ? "upcoming"
+          : "none";
+    const views =
+      live === "live"
+        ? undefined
+        : parseCount(
+            primary?.view_count?.view_count?.toString() ??
+              primary?.view_count?.short_view_count?.toString(),
+          );
+    const published = publishedOf(undefined, primary?.published?.toString());
+    // `/next` carries no video thumbnail; YouTube's standard thumbnail URL is
+    // stable for every video and goes through the gateway's image route.
+    const thumbnails = toImages([
+      {
+        url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        width: 480,
+        height: 360,
+      },
+    ]);
+    return {
+      videoId,
+      title,
+      ...(channel ? { channel } : {}),
+      ...(collaborators.length > 1 ? { collaborators } : {}),
+      thumbnails,
+      ...(views ? { views } : {}),
+      ...(published ? { published } : {}),
+      live,
+      isShort: false,
+      ...(/(?:members only|members-only)/i.test(badges)
+        ? { membersOnly: true }
+        : {}),
     };
   }
 

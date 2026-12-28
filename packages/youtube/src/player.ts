@@ -73,8 +73,42 @@ export interface RawPlayerResponse {
   microformat?: {
     playerMicroformatRenderer?: {
       liveBroadcastDetails?: { startTimestamp?: string };
+      publishDate?: string;
+      uploadDate?: string;
+      category?: string;
     };
   };
+}
+
+/** A non-2xx `/player` answer, keeping its HTTP status and any Retry-After. */
+export class PlayerHttpError extends Error {
+  readonly status: number;
+  readonly retryAfterMs: number | undefined;
+
+  constructor(message: string, status: number, retryAfterMs?: number) {
+    super(message);
+    this.name = "PlayerHttpError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/**
+ * Retry-After as either delta-seconds or an HTTP date, in milliseconds from
+ * `now`. Undefined when absent or unreadable.
+ */
+export function parseRetryAfterMs(
+  value: string | null | undefined,
+  now = Date.now(),
+): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return Math.ceil(Number(trimmed) * 1000);
+  }
+  const at = Date.parse(trimmed);
+  if (!Number.isFinite(at)) return undefined;
+  return Math.max(0, at - now);
 }
 
 export interface PlayerRequest {
@@ -163,8 +197,14 @@ export async function requestPlayer(
       body: JSON.stringify(buildPlayerBody(req)),
     },
   );
-  if (!response.ok)
-    throw new Error(`${identity.name} /player: HTTP ${response.status}`);
+  if (!response.ok) {
+    const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+    throw new PlayerHttpError(
+      `${identity.name} /player: HTTP ${response.status}`,
+      response.status,
+      retryAfterMs,
+    );
+  }
   const raw = (await response.json()) as RawPlayerResponse;
   const unplayable = classifyPlayability(
     raw.playabilityStatus,

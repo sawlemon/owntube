@@ -4,6 +4,7 @@ import {
   playlistPageSchema,
   searchResultSchema,
   videoDetailSchema,
+  videoSummarySchema,
 } from "@owntube/contracts/model";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Log, YTNodes } from "youtubei.js";
@@ -39,13 +40,39 @@ describe("optional video metadata", () => {
   });
 });
 
+interface ReplayOptions {
+  /** Override the recorded VISIONOS player response (e.g. a played video). */
+  player?: RawPlayerResponse;
+  /** Receives every fetch URL made after the replay context is created. */
+  fetchUrls?: string[];
+  onPlayer?: (
+    videoId: string,
+    priority: "interactive" | "background" | undefined,
+  ) => void;
+}
+
 /** A Catalog answering only from a recorded corpus entry. */
-async function replayed(id: string): Promise<Catalog> {
+async function replayed(
+  id: string,
+  options: ReplayOptions = {},
+): Promise<Catalog> {
   const fixture = await readFixture(id);
-  const { ctx } = await createCorpusContext(
-    createReplayFetch(fixture.exchanges),
-    undefined,
-  );
+  const inner = createReplayFetch(fixture.exchanges);
+  const fetch: typeof globalThis.fetch = options.fetchUrls
+    ? async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        options.fetchUrls?.push(url);
+        return inner(input, init);
+      }
+    : inner;
+  const { ctx } = await createCorpusContext(fetch, undefined);
+  // Context creation fetches sw.js_data/config; only count the test's own calls.
+  options.fetchUrls?.splice(0);
   // The player response comes from the recording too: the VISIONOS /player exchange.
   const player = fixture.exchanges.find(
     (e) =>
@@ -54,8 +81,10 @@ async function replayed(id: string): Promise<Catalog> {
   );
   return new Catalog({
     yt: async () => ctx.yt,
-    player: async () => {
-      const raw = (player?.responseBody ?? {}) as RawPlayerResponse;
+    player: async (videoId, priority) => {
+      options.onPlayer?.(videoId, priority);
+      const raw =
+        options.player ?? ((player?.responseBody ?? {}) as RawPlayerResponse);
       return { raw, unplayable: classifyPlayability(raw.playabilityStatus) };
     },
   });
@@ -92,10 +121,10 @@ describe("Catalog on recorded YouTube responses", () => {
     });
     expect(v.channel?.subscribers?.approximate).toBe(true);
     expect(v.views?.approximate).toBe(false);
-    // The exact instant, from WEB's microformat.
+    // No hidden WEB `/player` call: the date comes from `/next`'s day text.
     expect(v.published).toMatchObject({
-      at: Date.parse("2009-10-24T23:57:33-07:00"),
-      precision: "exact",
+      at: Date.parse("Oct 25, 2009 00:00:00 UTC"),
+      precision: "day",
       text: "Oct 25, 2009",
     });
     expect(v.durationSec).toBe(213);
@@ -115,14 +144,139 @@ describe("Catalog on recorded YouTube responses", () => {
   });
 
   it("credits every channel of a collaboration", async () => {
-    const v = await (await replayed("catalog-collaboration")).video(
-      "efu_T8e_q8Q",
-    );
+    // The corpus recording's VISIONOS player was refused; play it with a
+    // synthetic OK player so `/next`'s collaboration metadata is read.
+    const played: RawPlayerResponse = {
+      playabilityStatus: { status: "OK" },
+      streamingData: { adaptiveFormats: [] },
+      videoDetails: { videoId: "efu_T8e_q8Q" },
+    };
+    const v = await (
+      await replayed("catalog-collaboration", { player: played })
+    ).video("efu_T8e_q8Q");
     expect(v.collaborators).toHaveLength(8);
     expect(
       v.collaborators?.every((c) => /^UC[\w-]{22}$/.test(c.channelId)),
     ).toBe(true);
     expect(v.channel?.name).toBe(v.collaborators?.[0]?.name);
+  });
+
+  it("does not fetch /next when the player is refused for the session", async () => {
+    const fetchUrls: string[] = [];
+    const catalog = await replayed("catalog-collaboration", { fetchUrls });
+    const v = videoDetailSchema.parse(await catalog.video("efu_T8e_q8Q"));
+    expect(v.unplayable?.kind).toBe("bot-check");
+    expect(fetchUrls).toEqual([]);
+  });
+
+  it("does not fetch /next for a wall-served try-again-later refusal", async () => {
+    const fetchUrls: string[] = [];
+    const wallRefusal: RawPlayerResponse = {
+      playabilityStatus: {
+        status: "UNPLAYABLE",
+        reason: "This content isn't available, try again later.",
+      },
+    };
+    const catalog = await replayed("catalog-video", {
+      fetchUrls,
+      player: wallRefusal,
+    });
+    const v = videoDetailSchema.parse(await catalog.video("dQw4w9WgXcQ"));
+    expect(v.unplayable?.kind).toBe("unplayable");
+    expect(fetchUrls).toEqual([]);
+  });
+
+  it("still fetches /next for a video-specific refusal", async () => {
+    const fetchUrls: string[] = [];
+    const catalog = await replayed("catalog-members-only", { fetchUrls });
+    const v = await catalog.video("qiLUvCt3k6g");
+    expect(v.unplayable?.kind).toBe("members-only");
+    expect(fetchUrls.some((u) => u.includes("/next"))).toBe(true);
+  });
+
+  it("reads exact publish date and category from the primary player microformat", async () => {
+    const fixture = await readFixture("catalog-video");
+    const exchange = fixture.exchanges.find(
+      (e) =>
+        new URL(e.url).pathname.endsWith("/player") &&
+        JSON.stringify(e.requestBody).includes('"VISIONOS"'),
+    );
+    const raw = structuredClone(exchange?.responseBody as RawPlayerResponse);
+    raw.microformat = {
+      playerMicroformatRenderer: {
+        publishDate: "2009-10-24T23:57:33-07:00",
+        uploadDate: "2009-10-24T23:57:33-07:00",
+        category: "Music",
+      },
+    };
+    const v = await (await replayed("catalog-video", { player: raw })).video(
+      "dQw4w9WgXcQ",
+    );
+    expect(v.published).toMatchObject({
+      at: Date.parse("2009-10-24T23:57:33-07:00"),
+      precision: "exact",
+      text: "Oct 25, 2009",
+    });
+    expect(v.category).toBe("Music");
+  });
+
+  it("passes the request priority to the player source", async () => {
+    const seen: Array<string | undefined> = [];
+    const catalog = await replayed("catalog-video", {
+      onPlayer: (_id, priority) => seen.push(priority),
+    });
+    await catalog.video("dQw4w9WgXcQ", "background");
+    await catalog.video("dQw4w9WgXcQ");
+    expect(seen).toEqual(["background", undefined]);
+  });
+
+  it("builds a list summary from /next without asking the player", async () => {
+    const fetchUrls: string[] = [];
+    const played: string[] = [];
+    const catalog = await replayed("catalog-video", {
+      fetchUrls,
+      onPlayer: (id) => played.push(id),
+    });
+    const summary = videoSummarySchema.parse(
+      await catalog.summary("dQw4w9WgXcQ"),
+    );
+    expect(summary.videoId).toBe("dQw4w9WgXcQ");
+    expect(summary.title).toMatch(/Never Gonna Give You Up/);
+    expect(summary.channel?.name).toBe("Rick Astley");
+    expect(summary.thumbnails[0]?.url).toMatch(/^\/media\/img\/yti\//);
+    expect(summary.published?.text).toBe("Oct 25, 2009");
+    expect(played).toEqual([]);
+    expect(fetchUrls.some((u) => u.includes("/player"))).toBe(false);
+    expect(fetchUrls.some((u) => u.includes("/next"))).toBe(true);
+  });
+
+  it("omits a summary when /next has no video metadata", async () => {
+    const empty = {
+      responseContext: {},
+      contents: {
+        twoColumnWatchNextResults: { results: {}, secondaryResults: {} },
+      },
+    };
+    const fixture = await readFixture("catalog-video");
+    const replay = createReplayFetch(fixture.exchanges);
+    const { ctx } = await createCorpusContext(async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (new URL(url).pathname.endsWith("/next"))
+        return new Response(JSON.stringify(empty), {
+          headers: { "content-type": "application/json" },
+        });
+      return replay(input, init);
+    }, undefined);
+    const catalog = new Catalog({
+      yt: async () => ctx.yt,
+      player: () => Promise.reject(new Error("player must not be called")),
+    });
+    await expect(catalog.summary("dQw4w9WgXcQ")).resolves.toBeUndefined();
   });
 
   it("maps a channel tab and fetches its next page from the token alone", async () => {

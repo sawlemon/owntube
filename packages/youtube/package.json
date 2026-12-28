@@ -38,6 +38,7 @@
     "./presentation": "./src/presentation.ts",
     "./session": "./src/session.ts",
     "./youtube": "./src/youtube.ts",
+    "./metrics": "./src/metrics.ts",
     "./sabr": "./src/sabr.ts",
     "./potoken": "./src/potoken.ts",
     "./browser-potoken": "./src/browser-potoken.ts",
