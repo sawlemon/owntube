@@ -1,7 +1,12 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
-import { type Browser, chromium, type Page } from "playwright-core";
+import {
+  type Browser,
+  type BrowserContext,
+  chromium,
+  type Page,
+} from "playwright-core";
 import {
   fetchShortIntegrityToken,
   homeChallenge,
@@ -50,6 +55,8 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
   #browser: Browser | undefined;
   #launching: Promise<Browser> | undefined;
   #browserProcess: ChildProcess | undefined;
+  /** Lightpanda allows one created context at a time; pages share it. */
+  #browserContext: BrowserContext | undefined;
   #active: Session | undefined;
   #creating: Promise<Session> | undefined;
   #retired: Session[] = [];
@@ -188,10 +195,13 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     this.#retired = [];
     const browser = this.#browser;
     this.#browser = undefined;
+    const context = this.#browserContext;
+    this.#browserContext = undefined;
     const child = this.#browserProcess;
     this.#browserProcess = undefined;
     await active?.page.close().catch(() => {});
     await Promise.all(retired.map((s) => s.page.close().catch(() => {})));
+    await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
     if (child) await stopProcess(child);
   }
@@ -201,7 +211,10 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     if (!this.#launching) {
       const launch = this.#launchBrowser().then((browser) => {
         browser.on("disconnected", () => {
-          if (this.#browser === browser) this.#browser = undefined;
+          if (this.#browser === browser) {
+            this.#browser = undefined;
+            this.#browserContext = undefined;
+          }
         });
         return browser;
       });
@@ -263,6 +276,7 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     child.once("error", (error) => {
       spawnError = error;
     });
+    let browser: Browser | undefined;
     try {
       await waitForCdp(
         port,
@@ -270,7 +284,13 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
         () => spawnError,
         () => stderr,
       );
-      const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+      // Playwright's browser.newPage() makes a new context per page, but
+      // Lightpanda accepts only one; reuse one context for every page.
+      this.#browserContext = await browser.newContext({
+        userAgent: this.#options.userAgent,
+        locale: "en-US",
+      });
       this.#browserProcess = child;
       browser.once("disconnected", () => {
         if (this.#browserProcess === child) {
@@ -280,10 +300,21 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
       });
       return browser;
     } catch (error) {
+      this.#browserContext = undefined;
       this.#browserProcess = undefined;
+      await browser?.close().catch(() => {});
       await stopProcess(child);
       throw error;
     }
+  }
+
+  async #newPage(): Promise<Page> {
+    const browser = await this.#getBrowser();
+    if (this.#browserContext) return this.#browserContext.newPage();
+    return browser.newPage({
+      userAgent: this.#options.userAgent,
+      locale: "en-US",
+    });
   }
 
   async #create(visitorData: string | undefined): Promise<Session> {
@@ -319,10 +350,7 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
 
     let page: Page | undefined;
     try {
-      page = await (await this.#getBrowser()).newPage({
-        userAgent,
-        locale: "en-US",
-      });
+      page = await this.#newPage();
       page.setDefaultTimeout(TIMEOUT_MS);
       // Never let the page download third-party scripts or ads. Fetch the
       // challenge and interpreter via the gateway's egress instead.
