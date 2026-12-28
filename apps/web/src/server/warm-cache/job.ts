@@ -1,4 +1,5 @@
 import { logger } from "@/lib/logger";
+import { rssBackoffActive } from "@/lib/rss-fetch";
 import { HOME_SHORTS_SHELF_LIMIT } from "@/lib/shorts-feed-presentation";
 import { fetchChannelPage, fetchLiveVideos } from "@/server/catalog";
 import { fetchShortsFeed } from "@/server/catalog/shorts";
@@ -230,36 +231,61 @@ async function warmChannelMeta(
 }
 
 /**
- * Force-refresh each channel's uploads RSS + long-form window rows. These are
- * what the merged subscriptions feed, Shorts classification, and recency read
- * (serve-stale-and-revalidate) — refreshing them here every cycle keeps the
- * interactive path SQLite-only.
- */
-/**
- * Refresh what is due: a channel's RSS when it is no longer fresh (15 min, or
- * hours for subscribed channels while WebSub pushes their uploads; see
- * `server/rss/cache.ts`), and its long-form window only when that RSS lists an
- * upload newer than the window. Fresh feeds are skipped: re-fetching them
- * only re-asks YouTube for what we already have.
+ * Refresh what is due: a channel's RSS when it is no longer fresh (1 h by
+ * default, or hours for subscribed channels while WebSub pushes their
+ * uploads; see `server/rss/cache.ts`), and its long-form window only when
+ * that RSS lists an upload newer than the window. Fresh feeds are skipped:
+ * re-fetching them only re-asks YouTube for what we already have.
+ *
+ * While RSS backoff is active the whole phase stops promptly (the remaining
+ * channels are counted skipped) instead of walking the list and logging a
+ * failure per channel; stale cache rows keep answering readers.
  */
 async function warmRssFeeds(db: AppDb, channelIds: string[]): Promise<boolean> {
-  const stats = await runInBatches(
-    "rss feeds",
-    channelIds,
-    async (channelId) => {
-      let fetched = false;
-      if (!isChannelRssFresh(db, channelId)) {
-        await refreshChannelRss(db, channelId);
-        fetched = true;
+  let ok = 0;
+  let skipped = 0;
+  let failed = 0;
+  let index = 0;
+
+  while (index < channelIds.length) {
+    if (rssBackoffActive()) break;
+    if (index > 0) await sleepMs(WARM_BATCH_PAUSE_MS);
+    if (rssBackoffActive()) break;
+
+    const chunk = channelIds.slice(index, index + WARM_BATCH);
+    index += chunk.length;
+    const settled = await Promise.allSettled(
+      chunk.map(async (channelId) => {
+        if (rssBackoffActive()) return { skipped: true };
+        let fetched = false;
+        if (!isChannelRssFresh(db, channelId)) {
+          await refreshChannelRss(db, channelId);
+          if (rssBackoffActive()) return { skipped: true };
+          fetched = true;
+        }
+        if (!isLongFormWindowFresh(db, channelId)) {
+          await refreshLongFormWindow(db, channelId);
+          if (rssBackoffActive()) return { skipped: true };
+          fetched = true;
+        }
+        return { skipped: !fetched };
+      }),
+    );
+    for (const result of settled) {
+      if (result.status === "rejected") {
+        failed += 1;
+        continue;
       }
-      if (!isLongFormWindowFresh(db, channelId)) {
-        await refreshLongFormWindow(db, channelId);
-        fetched = true;
-      }
-      return { skipped: !fetched };
-    },
+      if (result.value.skipped) skipped += 1;
+      else ok += 1;
+    }
+  }
+
+  if (index < channelIds.length) skipped += channelIds.length - index;
+  logLine(
+    `warm-cache: rss feeds — ok=${ok} skipped=${skipped} failed=${failed} total=${channelIds.length}`,
   );
-  return stats.failed === 0;
+  return failed === 0;
 }
 
 async function warmChannelRecency(

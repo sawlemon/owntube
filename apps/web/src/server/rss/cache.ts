@@ -2,7 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { logger } from "@/lib/logger";
 import {
-  fetchLongFormWindowLive,
+  fetchLongFormWindowOutcome,
   type LongFormWindow,
 } from "@/lib/long-form-uploads";
 import {
@@ -33,7 +33,7 @@ import { isWebSubCovered } from "@/server/websub/health";
  * Read semantics are serve-stale-and-revalidate: interactive requests return
  * the latest cached row immediately (a background single-flight refresh
  * updates it) and only block on the live fetch when a channel has never been
- * cached. The cache warmer force-refreshes every subscription/history channel
+ * cached. The cache warmer refreshes every due subscription/history channel
  * each cycle, so in steady state the interactive path is SQLite-only.
  */
 
@@ -64,8 +64,24 @@ const longFormPayloadSchema = z.object({
 
 export type RssEntry = z.infer<typeof rssEntrySchema> & UnifiedVideo;
 
-/** Polling freshness: a channel whose uploads don't arrive by push. */
-const RSS_POLL_FRESH_SEC = 15 * 60;
+/**
+ * Polling freshness: a channel whose uploads don't arrive by push. One hour
+ * by default (the warm cycle also runs every 15 minutes, so a shorter TTL
+ * would re-fetch every channel every cycle). Configurable with
+ * `OWNTUBE_RSS_POLL_FRESH_SEC`.
+ */
+const DEFAULT_RSS_POLL_FRESH_SEC = 60 * 60;
+
+function rssPollFreshSec(): number {
+  const raw = process.env.OWNTUBE_RSS_POLL_FRESH_SEC?.trim();
+  if (!raw) return DEFAULT_RSS_POLL_FRESH_SEC;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_RSS_POLL_FRESH_SEC;
+  }
+  return parsed;
+}
+
 /**
  * Freshness while WebSub is healthy and the channel is subscribed: its uploads
  * arrive by push and refresh the feed at once, so polling is only the safety
@@ -87,7 +103,14 @@ const LONG_FORM_MAX_AGE_SEC = 24 * 3600;
  */
 const RSS_GONE_FRESH_SEC = 6 * 3600;
 /** Rows live long enough for the longest freshness above; reads decide. */
-const RSS_ROW_TTL_SEC = Math.max(RSS_PUSHED_FRESH_SEC, LONG_FORM_MAX_AGE_SEC);
+function rssRowTtlSec(): number {
+  return Math.max(
+    rssPollFreshSec(),
+    RSS_PUSHED_FRESH_SEC,
+    RSS_GONE_FRESH_SEC,
+    LONG_FORM_MAX_AGE_SEC,
+  );
+}
 
 function nowSec(): number {
   return Math.floor(Date.now() / 1000);
@@ -96,7 +119,7 @@ function nowSec(): number {
 function rssFreshSec(db: AppDb, channelId: string): number {
   return isWebSubCovered(db, channelId)
     ? RSS_PUSHED_FRESH_SEC
-    : RSS_POLL_FRESH_SEC;
+    : rssPollFreshSec();
 }
 
 type CacheRow = NonNullable<ReturnType<typeof readFreshCacheRow>>;
@@ -364,7 +387,7 @@ export async function refreshChannelRss(
     if (Array.isArray(live)) {
       const entries = mergeWebSubPushes(db, channelId, live, true);
       writeCache(db, key, "youtube", { entries }, "rss", {
-        ttlSec: RSS_ROW_TTL_SEC,
+        ttlSec: rssRowTtlSec(),
       });
       return entries;
     }
@@ -373,7 +396,7 @@ export async function refreshChannelRss(
       logger.info("rss_cache.channel_gone", { channelId });
       const entries = mergeWebSubPushes(db, channelId, stale, false);
       writeCache(db, key, "youtube", { entries, gone: true }, "rss", {
-        ttlSec: RSS_ROW_TTL_SEC,
+        ttlSec: rssRowTtlSec(),
       });
       return entries;
     }
@@ -384,7 +407,7 @@ export async function refreshChannelRss(
     // Keep the stale row's age (so it still revalidates) unless a push changed it.
     if (entries !== stale) {
       writeCache(db, key, "youtube", { entries }, "rss", {
-        ttlSec: RSS_ROW_TTL_SEC,
+        ttlSec: rssRowTtlSec(),
       });
     }
     return entries;
@@ -445,8 +468,10 @@ function parseLongFormRow(payloadJson: string): LongFormWindow | null {
 
 /**
  * Force a live refresh of a channel's long-form (`UULF…`) window into the
- * cache. A null live result is cached as `missing` so Shorts-only channels
- * don't get refetched on every read.
+ * cache. Only a definitive empty/404 answer is cached as `missing` so
+ * Shorts-only channels don't get refetched on every read; a timeout,
+ * 429/503, backoff or other error preserves the previous cached window (and
+ * its age, so it is retried later).
  */
 export async function refreshLongFormWindow(
   db: AppDb,
@@ -461,26 +486,37 @@ export async function refreshLongFormWindow(
       ? parseLongFormRow(previousRow.payloadJson)
       : null;
     if (rssBackoffActive()) return previous;
-    const live = await fetchLongFormWindowLive(channelId);
-    if (live === null && rssBackoffActive()) return previous;
+    const outcome = await fetchLongFormWindowOutcome(channelId);
+    if (outcome.kind === "failed") return previous;
+    if (outcome.kind === "missing") {
+      if (rssBackoffActive()) return previous;
+      writeCache(
+        db,
+        key,
+        "youtube",
+        {
+          ids: [],
+          oldestPublishedAt: null,
+          newestPublishedAt: null,
+          missing: true,
+        },
+        "rss",
+        { ttlSec: rssRowTtlSec() },
+      );
+      return null;
+    }
+    const live = outcome.window;
     writeCache(
       db,
       key,
       "youtube",
-      live
-        ? {
-            ids: [...live.ids],
-            oldestPublishedAt: live.oldestPublishedAt,
-            newestPublishedAt: live.newestPublishedAt,
-          }
-        : {
-            ids: [],
-            oldestPublishedAt: null,
-            newestPublishedAt: null,
-            missing: true,
-          },
+      {
+        ids: [...live.ids],
+        oldestPublishedAt: live.oldestPublishedAt,
+        newestPublishedAt: live.newestPublishedAt,
+      },
       "rss",
-      { ttlSec: RSS_ROW_TTL_SEC },
+      { ttlSec: rssRowTtlSec() },
     );
     return live;
   })();

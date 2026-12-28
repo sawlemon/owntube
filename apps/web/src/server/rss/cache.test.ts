@@ -18,6 +18,14 @@ import { createTestDb } from "@/test/db";
 
 const CHANNEL = "UCabcdefghijklmnopqrstuv";
 
+function longFormRow(db: ReturnType<typeof createTestDb>["db"]) {
+  return db
+    .select()
+    .from(videoCache)
+    .all()
+    .find((r) => r.cacheKey.includes("uulf"));
+}
+
 function rssXml(videoId: string, published: string): string {
   return `<?xml version="1.0"?><feed>
     <entry>
@@ -139,6 +147,7 @@ describe("rss cache", () => {
     stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
     const first = await refreshLongFormWindow(db, CHANNEL);
     expect(first?.ids.has("vid00000001")).toBe(true);
+    const beforeRow = longFormRow(db);
     clearRssInFlight();
     vi.stubGlobal(
       "fetch",
@@ -146,6 +155,81 @@ describe("rss cache", () => {
     );
     const second = await refreshLongFormWindow(db, CHANNEL);
     expect(second?.ids.has("vid00000001")).toBe(true);
+    expect(await getLongFormWindow(db, CHANNEL)).toMatchObject({
+      oldestPublishedAt: first?.oldestPublishedAt,
+      newestPublishedAt: first?.newestPublishedAt,
+    });
+    const afterRow = longFormRow(db);
+    expect(afterRow?.fetchedAt).toBe(beforeRow?.fetchedAt);
+    expect(afterRow?.payloadJson).toBe(beforeRow?.payloadJson);
+    expect(afterRow?.payloadJson).not.toContain('"missing":true');
+    sqlite.close();
+  });
+
+  it("preserves the cached long-form window on a 429 or timeout", async () => {
+    const { db, sqlite } = createTestDb();
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    const first = await refreshLongFormWindow(db, CHANNEL);
+    expect(first?.ids.has("vid00000001")).toBe(true);
+    const beforeRow = longFormRow(db);
+    clearRssInFlight();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 429,
+            headers: { "retry-after": "120" },
+          }),
+      ),
+    );
+    const after429 = await refreshLongFormWindow(db, CHANNEL);
+    expect(after429?.ids.has("vid00000001")).toBe(true);
+    expect(longFormRow(db)?.payloadJson).toBe(beforeRow?.payloadJson);
+    clearRssInFlight();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        // The timeout aborts the request, which rejects the fetch.
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }),
+    );
+    const afterTimeout = await refreshLongFormWindow(db, CHANNEL);
+    expect(afterTimeout?.ids.has("vid00000001")).toBe(true);
+    expect(longFormRow(db)?.payloadJson).toBe(beforeRow?.payloadJson);
+    sqlite.close();
+  });
+
+  it("caches missing only on a definitive empty 200 or 404", async () => {
+    const { db, sqlite } = createTestDb();
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    await refreshLongFormWindow(db, CHANNEL);
+    clearRssInFlight();
+
+    const emptyFetch = stubFetchXml(['<?xml version="1.0"?><feed></feed>']);
+    expect(await refreshLongFormWindow(db, CHANNEL)).toBeNull();
+    expect(emptyFetch).toHaveBeenCalledTimes(1);
+    expect(longFormRow(db)?.payloadJson).toContain('"missing":true');
+    // Cached as missing: a repeat read does not refetch.
+    expect(await getLongFormWindow(db, CHANNEL)).toBeNull();
+    expect(emptyFetch).toHaveBeenCalledTimes(1);
+    clearRssInFlight();
+
+    stubFetchXml([rssXml("vid00000002", "2026-07-02T00:00:00Z")]);
+    expect(
+      (await refreshLongFormWindow(db, CHANNEL))?.ids.has("vid00000002"),
+    ).toBe(true);
+    clearRssInFlight();
+    const notFoundFetch = vi.fn(
+      async () => new Response(null, { status: 404 }),
+    );
+    vi.stubGlobal("fetch", notFoundFetch);
+    expect(await refreshLongFormWindow(db, CHANNEL)).toBeNull();
+    expect(notFoundFetch).toHaveBeenCalledTimes(1);
+    expect(longFormRow(db)?.payloadJson).toContain('"missing":true');
     sqlite.close();
   });
 
@@ -161,14 +245,14 @@ describe("rss cache", () => {
     expect(entries[0]?.videoId).toBe("vid00000001"); // previous row kept
     clearRssInFlight();
 
-    // An hour on, a polled feed would be stale; a gone one is not.
-    const anHourAgo = Math.floor(Date.now() / 1000) - 3600;
-    db.update(videoCache).set({ fetchedAt: anHourAgo }).run();
+    // Two hours on, a polled feed would be stale; a gone one is not.
+    const twoHoursAgo = Math.floor(Date.now() / 1000) - 2 * 3600;
+    db.update(videoCache).set({ fetchedAt: twoHoursAgo }).run();
     expect(isChannelRssFresh(db, CHANNEL)).toBe(true);
     await getChannelRssEntries(db, CHANNEL);
     expect(fetchFn).toHaveBeenCalledTimes(1);
 
-    const sevenHoursAgo = anHourAgo - 6 * 3600;
+    const sevenHoursAgo = twoHoursAgo - 5 * 3600;
     db.update(videoCache).set({ fetchedAt: sevenHoursAgo }).run();
     expect(isChannelRssFresh(db, CHANNEL)).toBe(false); // asked again later
     sqlite.close();
@@ -209,6 +293,7 @@ describe("rss freshness", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   function age(db: ReturnType<typeof createTestDb>["db"], seconds: number) {
@@ -231,13 +316,27 @@ describe("rss freshness", () => {
       .run();
   }
 
-  it("polls an unsubscribed channel every 15 minutes", async () => {
+  it("polls an unsubscribed channel every 60 minutes by default", async () => {
     const { db, sqlite } = createTestDb();
     stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
     await refreshChannelRss(db, CHANNEL);
-    age(db, 10 * 60);
+    age(db, 15 * 60);
     expect(isChannelRssFresh(db, CHANNEL)).toBe(true);
-    age(db, 20 * 60);
+    age(db, 59 * 60);
+    expect(isChannelRssFresh(db, CHANNEL)).toBe(true);
+    age(db, 61 * 60);
+    expect(isChannelRssFresh(db, CHANNEL)).toBe(false);
+    sqlite.close();
+  });
+
+  it("honours OWNTUBE_RSS_POLL_FRESH_SEC for polled channels", async () => {
+    vi.stubEnv("OWNTUBE_RSS_POLL_FRESH_SEC", String(2 * 3600));
+    const { db, sqlite } = createTestDb();
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    await refreshChannelRss(db, CHANNEL);
+    age(db, 90 * 60);
+    expect(isChannelRssFresh(db, CHANNEL)).toBe(true);
+    age(db, 2 * 3600 + 60);
     expect(isChannelRssFresh(db, CHANNEL)).toBe(false);
     sqlite.close();
   });
