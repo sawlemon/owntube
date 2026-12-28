@@ -806,20 +806,22 @@ video[data-native-pip] {
   text-align: center;
   font-weight: 500;
   line-height: 1.375;
-  color: #fff;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.9);
+  color: var(--ot-cap-color, #fff);
+  font-family: var(--ot-cap-font, inherit);
+  text-shadow: var(--ot-cap-shadow, 0 1px 2px rgb(0 0 0 / 0.9));
+  background: var(--ot-cap-window-bg, transparent);
   /* Scales with the player width (cqw via the .ot-caption container):
      ~29px on a 900px player, down to ~12px in the mini player. */
-  font-size: clamp(0.75rem, 3.2cqw, 1.75rem);
+  font-size: calc(clamp(0.75rem, 3.2cqw, 1.75rem) * var(--ot-cap-scale, 1));
 }
 
 /* Fullscreen: more canvas, larger cues — ~32px on a 1440px screen, capped for
    4K. (:fullscreen matches any fullscreen ancestor of the caption strip.) */
 :fullscreen .ot-caption__box {
-  font-size: clamp(1.1rem, 2.4cqw, 2.5rem);
+  font-size: calc(clamp(1.1rem, 2.4cqw, 2.5rem) * var(--ot-cap-scale, 1));
 }
 *:-webkit-full-screen .ot-caption__box {
-  font-size: clamp(1.1rem, 2.4cqw, 2.5rem);
+  font-size: calc(clamp(1.1rem, 2.4cqw, 2.5rem) * var(--ot-cap-scale, 1));
 }
 
 /* Roll-up: every line renders at full brightness and keeps its authored
@@ -835,7 +837,58 @@ video[data-native-pip] {
   white-space: nowrap;
   border-radius: 0.25rem;
   padding: 0.06em 0.4em;
-  background-color: rgb(0 0 0 / 0.55);
+  background-color: var(--ot-cap-line-bg, rgb(0 0 0 / 0.55));
+}
+
+/* Playback-speed slider (player settings panel): thin track, white fill and
+   round thumb, matching YouTube's variable-speed control. */
+.ot-speed-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 24px;
+  cursor: pointer;
+  background: transparent;
+  outline: none;
+}
+.ot-speed-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #fff 0 var(--ot-slider-pct, 50%),
+    rgb(255 255 255 / 0.25) var(--ot-slider-pct, 50%) 100%
+  );
+}
+.ot-speed-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.25);
+}
+.ot-speed-slider::-moz-range-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: #fff;
+}
+.ot-speed-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+}
+.ot-speed-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+}
+.ot-speed-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgb(255 255 255 / 0.35);
 }
 
 /* Bottom sheets (Base UI Drawer, see components/ui/sheet.tsx). The transform is

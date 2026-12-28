@@ -223,6 +223,37 @@ export function statsRows(
   ];
 }
 
+/** Plain-text form of the stats panel (YouTube's Copy debug info). */
+export function debugInfoText(
+  shell: HTMLElement,
+  videoId: string,
+  extraLines: readonly string[] = [],
+): string {
+  const video = shell.querySelector("video");
+  const rows = video
+    ? statsRows(video, shell, videoId)
+    : [["Video ID", videoId]];
+  return [
+    ...rows.map(([label, value]) => `${label}: ${value}`),
+    ...extraLines,
+  ].join("\n");
+}
+
+/** Copy YouTube-style debug info for the current playback. */
+export async function copyDebugInfo(
+  shell: HTMLElement,
+  videoId: string,
+  extraLines: readonly string[] = [],
+): Promise<boolean> {
+  const text = debugInfoText(shell, videoId, extraLines);
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The overlay itself: polls once a second while shown. */
 export function StatsForNerdsOverlay({
   shellRef,
@@ -251,7 +282,7 @@ export function StatsForNerdsOverlay({
   return (
     <div
       // Clicks pass through to the player (play/pause) except on the close button.
-      className="pointer-events-none absolute left-3 top-3 z-30 max-w-[calc(100%-1.5rem)] rounded-md bg-black/75 px-3 py-2 font-mono text-[11px] leading-[1.45] text-zinc-100 shadow-lg backdrop-blur-sm"
+      className="absolute left-3 top-3 z-40 max-h-[calc(100%-1.25rem)] max-w-[min(32rem,calc(100%-1.5rem))] overflow-y-auto rounded-[4px] bg-[rgba(28,28,28,0.8)] px-3 pb-2 pt-1.5 text-[11px] leading-[1.4] text-white shadow-lg"
     >
       <button
         type="button"
@@ -260,20 +291,18 @@ export function StatsForNerdsOverlay({
           toggle();
         }}
         aria-label="Close stats for nerds"
-        className="pointer-events-auto absolute right-1.5 top-1 px-1 text-zinc-400 hover:text-white"
+        className="float-right ml-2 text-[10px] leading-none text-white/80 hover:text-white"
       >
-        ×
+        [X]
       </button>
       <table className="border-separate border-spacing-x-0">
         <tbody>
           {rows.map(([label, value]) => (
             <tr key={label}>
-              <td className="whitespace-nowrap pr-3 align-top text-zinc-400">
+              <td className="whitespace-nowrap pr-2 text-right align-top text-white/75">
                 {label}
               </td>
-              <td className="max-w-[28rem] truncate pr-4" title={value}>
-                {value}
-              </td>
+              <td className="align-top break-words">{value}</td>
             </tr>
           ))}
         </tbody>

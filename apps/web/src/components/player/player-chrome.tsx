@@ -1,9 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  type ComponentProps,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   useEffect,
   useRef,
@@ -14,8 +13,6 @@ import {
   CastingScreen,
   SentToTvScreen,
   TvButton,
-  TvMenuItems,
-  useHasTvTargets,
 } from "@/components/player/player-cast";
 import {
   formatClock,
@@ -24,7 +21,6 @@ import {
 import { useActiveViewerIsAuthed } from "@/components/player/player-context";
 import {
   ProgressBar,
-  SettingsMenu,
   ShortsProgressBar,
   ShortsTopControls,
   VolumeSlider,
@@ -57,11 +53,21 @@ import {
   useCoarsePointer,
   useSeekIndicator,
 } from "@/components/player/player-overlay";
-import { StatsForNerdsOverlay } from "@/components/player/player-stats";
-import type {
-  ChromeProps,
-  PlayerAdapter,
-} from "@/components/player/player-types";
+import {
+  PlayerContextMenu,
+  PlayerSettingsSheet,
+  SettingsMenu,
+} from "@/components/player/player-settings-menu";
+import {
+  useCaptionStyle,
+  useLoopMode,
+  useSleepTimer,
+} from "@/components/player/player-settings-store";
+import {
+  StatsForNerdsOverlay,
+  useStatsForNerds,
+} from "@/components/player/player-stats";
+import type { ChromeProps } from "@/components/player/player-types";
 import { UnmutePrompt } from "@/components/player/player-unmute-prompt";
 import { ScrubPreviewStage } from "@/components/player/scrub-preview";
 import {
@@ -69,13 +75,13 @@ import {
   readQueueHistory,
   useQueueHistoryLength,
 } from "@/components/player/watch-queue";
-import { Sheet } from "@/components/ui/sheet";
 import { useVideoActions } from "@/components/videos/use-video-actions";
 import { VideoActionGlyph } from "@/components/videos/video-action-registry";
 import { useWatchProgress } from "@/components/videos/video-membership-context";
 import { castSourceUrl, useCastHandoff } from "@/hooks/use-cast-handoff";
 import { useSponsorBlockAutoSkip } from "@/hooks/use-sponsorblock-auto-skip";
 import { backOrHome } from "@/lib/in-app-back";
+import { captionStyleVars } from "@/lib/player-settings";
 import {
   categoryLabel,
   findSponsorBlockTarget,
@@ -99,6 +105,8 @@ export function PlayerChrome({
   quality,
   audio,
   captions,
+  qualityLock,
+  onQualityLockChange,
   settingsOpen,
   onSettingsOpenChange,
   cinemaMode,
@@ -107,7 +115,6 @@ export function PlayerChrome({
   scrubPreview,
   centerHint,
   nextUp,
-  queue = [],
   autoplayNext,
   onToggleAutoplayNext,
   onPlayNext,
@@ -221,6 +228,42 @@ export function PlayerChrome({
     queueHistoryLength > 0 ? "Previous (Shift+P)" : "Back to start";
   const nextLabel = nextUp ? `Next: ${nextUp.title} (Shift+N)` : "Next";
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const statsToggle = useStatsForNerds((st) => st.toggle);
+  const resetLoop = useLoopMode((st) => st.reset);
+  const sleepTimer = useSleepTimer((st) => st.timer);
+  const clearSleepTimer = useSleepTimer((st) => st.setOff);
+  const adapterRef = useRef(adapter);
+  adapterRef.current = adapter;
+  // Loop is a per-video toggle (YouTube's context-menu checkbox).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when the video changes.
+  useEffect(() => {
+    resetLoop();
+  }, [videoId, resetLoop]);
+  // Sleep timer: count down in wall-clock time and pause the player.
+  useEffect(() => {
+    if (sleepTimer.kind !== "minutes") return;
+    const check = () => {
+      if (Date.now() >= sleepTimer.endsAt) {
+        adapterRef.current.pause();
+        clearSleepTimer();
+      }
+    };
+    check();
+    const id = window.setInterval(check, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepTimer, clearSleepTimer]);
+  // The right-click menu and the settings panels are mutually exclusive.
+  useEffect(() => {
+    if (settingsOpen) setContextMenu(null);
+  }, [settingsOpen]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: close the menu for a new video.
+  useEffect(() => {
+    setContextMenu(null);
+  }, [videoId]);
   const [autoCenterHint, setAutoCenterHint] = useState<{
     kind: "play" | "pause";
     tick: number;
@@ -513,6 +556,17 @@ export function PlayerChrome({
                 if (surfacePointerTypeRef.current !== "touch") void toggleFs();
               }
         }
+        onContextMenu={(e) => {
+          if (coarse || miniMode || shortsMode) return;
+          e.preventDefault();
+          const rect = shellRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          onSettingsOpenChange(false);
+          setContextMenu({
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top,
+          });
+        }}
         // A plain arrow over the video (it isn't a link), hidden with the
         // controls while playing.
         className={cn(
@@ -1224,36 +1278,21 @@ export function PlayerChrome({
       )}
 
       {!miniMode && !shortsMode ? (
-        <PlayerMobileMenu
+        <PlayerSettingsSheet
           open={mobileMenuOpen}
           onOpenChange={setMobileMenuOpen}
-          shellRef={shellRef}
+          container={shellRef}
           quality={quality}
           audio={audio}
           captions={captions}
           rate={adapter.playbackRate}
           setRate={(r) => adapter.setPlaybackRate(r)}
-          nextUp={nextUp}
-          autoplayNext={autoplayNext}
-          onToggleAutoplayNext={onToggleAutoplayNext}
-          onPlayNext={onPlayNext}
-          queue={queue}
-          // Touch has no Picture in Picture or mute button on the video.
-          canPip={touch && hydrated && adapter.canPictureInPicture}
-          muted={touch ? adapter.muted : undefined}
-          // Touch has the Autoplay switch on the video, as YouTube's.
-          showAutoplay={!touch}
-          onToggleMute={() => adapter.toggleMuted()}
-          pipActive={adapter.pictureInPicture}
-          onTogglePip={() => adapter.togglePictureInPicture()}
-          fsActive={fsActive}
-          onToggleFs={toggleFs}
-          cinemaMode={cinemaMode}
-          onToggleCinema={onToggleCinema}
+          qualityLock={qualityLock}
+          onQualityLockChange={onQualityLockChange}
+          durationSeconds={adapter.duration}
+          currentTimeSeconds={adapter.currentTime}
           videoId={videoId}
-          isAuthed={tvsEnabled}
-          onSentToTv={setSentToTv}
-          adapter={adapter}
+          shellRef={shellRef}
         />
       ) : null}
 
@@ -1269,21 +1308,34 @@ export function PlayerChrome({
           captions={captions}
           rate={adapter.playbackRate}
           setRate={(r) => adapter.setPlaybackRate(r)}
+          qualityLock={qualityLock}
+          onQualityLockChange={onQualityLockChange}
+          durationSeconds={adapter.duration}
+          currentTimeSeconds={adapter.currentTime}
+          videoId={videoId}
+          shellRef={shellRef}
           onClose={() => onSettingsOpenChange(false)}
+        />
+      ) : null}
+
+      {contextMenu && !miniMode && !shortsMode ? (
+        <PlayerContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          videoId={videoId}
+          currentTimeSeconds={adapter.currentTime}
+          canPip={hydrated && adapter.canPictureInPicture}
+          pipActive={adapter.pictureInPicture}
+          onTogglePip={() => adapter.togglePictureInPicture()}
+          onShowStats={() => statsToggle()}
+          shellRef={shellRef}
         />
       ) : null}
     </>
   );
 }
 
-/**
- * Mobile counterpart of the desktop control cluster: everything beyond
- * play/seek/volume lives in this bottom sheet, opened by the ⋯
- * button. The fullscreen toggle is also listed here.
- * Rendered inside the player root (not portaled) so it also shows in
- * element fullscreen, where `fixed` positions against the fullscreen
- * element.
- */
 /**
  * YouTube's Autoplay switch: a short track whose knob shows play when on and
  * pause when off.
@@ -1336,247 +1388,6 @@ function AutoplaySwitch({
   );
 }
 
-function PlayerMobileMenu({
-  quality,
-  audio,
-  captions,
-  rate,
-  setRate,
-  nextUp,
-  autoplayNext,
-  onToggleAutoplayNext,
-  onPlayNext,
-  queue,
-  canPip,
-  pipActive,
-  onTogglePip,
-  muted,
-  onToggleMute,
-  showAutoplay,
-  adapter,
-  videoId,
-  isAuthed,
-  onSentToTv,
-  open,
-  onOpenChange,
-  shellRef,
-  fsActive,
-  onToggleFs,
-  cinemaMode = false,
-  onToggleCinema,
-}: Pick<
-  ComponentProps<typeof SettingsMenu>,
-  "quality" | "audio" | "captions" | "rate" | "setRate"
-> & {
-  nextUp?: { title: string } | null;
-  autoplayNext: boolean;
-  onToggleAutoplayNext: () => void;
-  onPlayNext: () => void;
-  queue: readonly { href: string; title: string }[];
-  canPip: boolean;
-  pipActive: boolean;
-  onTogglePip: () => void;
-  /** Touch: mute is here (no button on the video); undefined hides it. */
-  muted?: boolean;
-  onToggleMute: () => void;
-  /** The Autoplay row (touch has a switch on the video instead). */
-  showAutoplay: boolean;
-  /** For the TV rows (OwnTube TVs, AirPlay / Cast). */
-  adapter: PlayerAdapter;
-  videoId: string;
-  isAuthed: boolean;
-  onSentToTv: (tvName: string) => void;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** Whether the player shell is in fullscreen. */
-  fsActive: boolean;
-  /** Toggle element fullscreen (falls back to Apple's player on iPhone). */
-  onToggleFs: () => void | Promise<void>;
-  /** Theater (cinema) mode toggle, as listed on touch where the desktop pill is absent. */
-  cinemaMode?: boolean;
-  onToggleCinema?: () => void;
-  /** The element that goes fullscreen — the sheet portals into it so it also paints there. */
-  shellRef: React.RefObject<HTMLElement | null>;
-}) {
-  const onClose = () => onOpenChange(false);
-  const hasTvTargets = useHasTvTargets({ adapter, videoId, isAuthed });
-  const hasActions =
-    Boolean(nextUp) ||
-    canPip ||
-    hasTvTargets ||
-    muted !== undefined ||
-    Boolean(onToggleCinema);
-  return (
-    <Sheet
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Settings"
-      container={shellRef}
-      panelClassName="border-white/10 bg-zinc-950/95 text-zinc-100 backdrop-blur-md"
-      contentClassName="text-sm"
-    >
-      {hasActions ? (
-        <div className="px-1 py-1">
-          {nextUp ? (
-            <>
-              {showAutoplay ? (
-                <button
-                  type="button"
-                  onClick={onToggleAutoplayNext}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 hover:bg-white/10"
-                  aria-pressed={autoplayNext}
-                >
-                  <span>Autoplay next</span>
-                  <span
-                    className={cn(
-                      "text-xs",
-                      autoplayNext
-                        ? "text-[hsl(var(--primary))]"
-                        : "text-zinc-400",
-                    )}
-                  >
-                    {autoplayNext ? "On" : "Off"}
-                  </span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onPlayNext();
-                }}
-                className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-white/10"
-              >
-                <span className="shrink-0">Play next</span>
-                <span className="line-clamp-1 text-right text-xs text-zinc-400">
-                  {nextUp.title}
-                </span>
-              </button>
-            </>
-          ) : null}
-          {muted !== undefined ? (
-            <button
-              type="button"
-              onClick={onToggleMute}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 hover:bg-white/10"
-              aria-pressed={muted}
-            >
-              <span>Mute</span>
-              <span
-                className={cn(
-                  "text-xs",
-                  muted ? "text-[hsl(var(--primary))]" : "text-zinc-400",
-                )}
-              >
-                {muted ? "On" : "Off"}
-              </span>
-            </button>
-          ) : null}
-          {canPip ? (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onTogglePip();
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 hover:bg-white/10"
-              aria-pressed={pipActive}
-            >
-              <span>Picture in picture</span>
-              <span
-                className={cn(
-                  "text-xs",
-                  pipActive ? "text-[hsl(var(--primary))]" : "text-zinc-400",
-                )}
-              >
-                {pipActive ? "On" : "Off"}
-              </span>
-            </button>
-          ) : null}
-          {onToggleCinema ? (
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onToggleCinema();
-              }}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 hover:bg-white/10"
-              aria-pressed={cinemaMode}
-            >
-              <span>Theater mode</span>
-              <span
-                className={cn(
-                  "text-xs",
-                  cinemaMode ? "text-[hsl(var(--primary))]" : "text-zinc-400",
-                )}
-              >
-                {cinemaMode ? "On" : "Off"}
-              </span>
-            </button>
-          ) : null}
-          <TvMenuItems
-            adapter={adapter}
-            videoId={videoId}
-            isAuthed={isAuthed}
-            onSentToTv={onSentToTv}
-            onClose={onClose}
-          />
-        </div>
-      ) : null}
-      <button
-        type="button"
-        onClick={() => {
-          onClose();
-          onToggleFs();
-        }}
-        className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2.5 hover:bg-white/10"
-        aria-pressed={fsActive}
-      >
-        <span>Fullscreen</span>
-        <span
-          className={cn(
-            "text-xs",
-            fsActive ? "text-[hsl(var(--primary))]" : "text-zinc-400",
-          )}
-        >
-          {fsActive ? "On" : "Off"}
-        </span>
-      </button>
-      <div className={hasActions ? "border-t border-white/10" : ""}>
-        <SettingsMenu
-          variant="embedded"
-          quality={quality}
-          audio={audio}
-          captions={captions}
-          rate={rate}
-          setRate={setRate}
-          onClose={onClose}
-        />
-      </div>
-      {queue.length > 0 ? (
-        <div className="border-t border-white/10 px-3 py-2">
-          <p className="pb-1 text-[11px] uppercase tracking-wide text-zinc-400">
-            Up next
-          </p>
-          <ul className="max-h-48 overflow-auto">
-            {queue.map((item, idx) => (
-              <li key={`${item.href}-${idx}`}>
-                <Link
-                  href={item.href}
-                  className="line-clamp-1 block rounded-md px-1 py-1.5 text-xs text-zinc-100 hover:bg-white/10"
-                  onClick={onClose}
-                >
-                  {idx + 1}. {item.title}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </Sheet>
-  );
-}
-
 /**
  * Renders the active caption cue ourselves (the native track is kept `hidden`).
  * Lines are centered, matching the native rendering in Picture-in-Picture. It
@@ -1593,12 +1404,19 @@ function CaptionOverlay({
   text: string | null;
   raised: boolean;
 }) {
+  const captionStyle = useCaptionStyle((s) => s.style);
   if (!text) return null;
   // Drop blank lines so a per-line background box never renders empty.
   const lines = text.split("\n").filter((line) => line.trim().length > 0);
   if (lines.length === 0) return null;
+  const styleVars = captionStyleVars(captionStyle) as CSSProperties;
   return (
-    <output aria-live="polite" className="ot-caption" data-raised={raised}>
+    <output
+      aria-live="polite"
+      className="ot-caption"
+      data-raised={raised}
+      style={styleVars}
+    >
       <span className="ot-caption__box">
         {lines.map((line, i) => (
           <span key={`${i}:${line}`} className="ot-caption__line">
