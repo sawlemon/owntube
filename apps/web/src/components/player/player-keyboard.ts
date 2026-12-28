@@ -11,9 +11,12 @@ import {
   chapterJumpTarget,
   clampTime,
   FRAME_STEP_SECONDS,
+  type KeyElement,
+  menusSuspendShortcuts,
   nextKeyboardRate,
   RATE_STEP,
   seekPercentFromCode,
+  shouldIgnorePlayerShortcut,
 } from "@/components/player/player-keyboard-keys";
 import type { PlayerAdapter } from "@/components/player/player-types";
 import type { VideoChapter } from "@/lib/video-chapters";
@@ -23,44 +26,11 @@ import type { VideoChapter } from "@/lib/video-chapters";
  * the click-suppression latch, and the tap-surface pointer handlers so the
  * chrome component only wires them onto the surface and reads `hold2xUi`.
  */
-/** Keys the watch page's player takes even while focus is elsewhere. */
-const PAGE_KEYS = new Set([
-  " ",
-  "n",
-  "p",
-  "k",
-  "j",
-  "l",
-  "arrowleft",
-  "arrowright",
-  "m",
-  "f",
-  "c",
-  "t",
-  "i",
-  "<",
-  ">",
-  ",",
-  ".",
-]);
 
-/** Elements that use these keys themselves (typing, sliders, menus, tabs). */
-function ownsKeys(el: HTMLElement): boolean {
-  if (
-    el.isContentEditable ||
-    ["INPUT", "TEXTAREA", "SELECT", "VIDEO", "AUDIO"].includes(el.tagName)
-  ) {
-    return true;
-  }
-  const role = el.getAttribute("role") ?? "";
-  if (
-    /^(slider|spinbutton|listbox|option|menu|menuitem|menuitemcheckbox|menuitemradio|tab|tablist|radio|radiogroup|combobox|textbox|grid|tree|treeitem)$/.test(
-      role,
-    )
-  ) {
-    return true;
-  }
-  return Boolean(el.closest('[role="dialog"],[aria-modal="true"]'));
+function asKeyElement(el: EventTarget | null): KeyElement | null {
+  return el && typeof el === "object" && "tagName" in el && "getAttribute" in el
+    ? (el as KeyElement)
+    : null;
 }
 
 export function usePlayerKeyboardShortcuts(opts: {
@@ -68,12 +38,15 @@ export function usePlayerKeyboardShortcuts(opts: {
   shellRef: React.RefObject<HTMLDivElement | null>;
   fsActive: boolean;
   settingsOpen: boolean;
+  /** Touch/mobile Settings bottom sheet. */
+  sheetOpen?: boolean;
+  /** Desktop right-click video actions menu. */
+  contextMenuOpen?: boolean;
   cinemaMode: boolean;
   ping: () => void;
   toggleFs: () => Promise<void> | void;
   onExitCinema: () => void;
   onToggleCinema: () => void;
-  onSettingsOpenChange: (open: boolean) => void;
   /**
    * Seek by `delta` seconds from a key (← → J L); the chrome seeks and shows
    * the seek marker. Falls back to a plain seek.
@@ -109,9 +82,13 @@ export function usePlayerKeyboardShortcuts(opts: {
     toggleFs,
     onExitCinema,
     onToggleCinema,
-    onSettingsOpenChange,
   } = opts;
   const globalShortcuts = opts.globalShortcuts ?? false;
+  const menusOpen = menusSuspendShortcuts({
+    settingsOpen,
+    sheetOpen: opts.sheetOpen,
+    contextMenuOpen: opts.contextMenuOpen,
+  });
   // A ref: the chrome passes a fresh callback each render.
   const onSeekKeyRef = useRef(opts.onSeekKey);
   onSeekKeyRef.current = opts.onSeekKey;
@@ -184,7 +161,7 @@ export function usePlayerKeyboardShortcuts(opts: {
   const onSurfacePointerDown = useCallback(
     (e: ReactPointerEvent) => {
       if ((e.target as HTMLElement).closest("[data-controls]")) return;
-      if (settingsOpen) return;
+      if (menusOpen) return;
       // Long-press ×2 only for real pointing devices (not keyboard/synthetic).
       if (
         e.pointerType !== "mouse" &&
@@ -203,7 +180,7 @@ export function usePlayerKeyboardShortcuts(opts: {
         acquireHold2xLease();
       }, 220);
     },
-    [adapter, acquireHold2xLease, settingsOpen, clearHold2xTimer],
+    [adapter, acquireHold2xLease, menusOpen, clearHold2xTimer],
   );
 
   const onSurfacePointerUp = useCallback(() => {
@@ -283,32 +260,31 @@ export function usePlayerKeyboardShortcuts(opts: {
     };
 
     const handler = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLElement &&
-        (e.target.tagName === "INPUT" ||
-          e.target.tagName === "TEXTAREA" ||
-          e.target.isContentEditable)
-      ) {
-        return;
-      }
       const key = e.key.toLowerCase();
       // Option (Alt) only with ← →, for chapters; every other combo is the
       // browser's or the OS's.
       const chapterKey =
         e.altKey && (key === "arrowleft" || key === "arrowright");
       if (e.metaKey || e.ctrlKey || (e.altKey && !chapterKey)) return;
-      const seekPercent = e.shiftKey ? null : seekPercentFromCode(e.code);
       const inPlayer =
         Boolean(shellRef.current?.contains(document.activeElement)) || fsActive;
-      if (!inPlayer) {
-        if (!globalShortcuts || !(PAGE_KEYS.has(key) || seekPercent !== null))
-          return;
-        const active = document.activeElement;
-        // Space on the page only when nothing is focused (on a button it
-        // presses the button); the rest unless a control owns the keys.
-        if (key === " " && active && active !== document.body) return;
-        if (active instanceof HTMLElement && ownsKeys(active)) return;
+      // Menus (and their submenus), the mobile sheet, the right-click menu,
+      // typing fields and sliders own their keys — including Escape. Each
+      // dismisses itself; never handle Escape here while a menu is open.
+      if (
+        shouldIgnorePlayerShortcut({
+          menusOpen,
+          target: asKeyElement(e.target),
+          activeElement: asKeyElement(document.activeElement),
+          inPlayer,
+          globalShortcuts,
+          key,
+          code: e.code,
+        })
+      ) {
+        return;
       }
+      const seekPercent = e.shiftKey ? null : seekPercentFromCode(e.code);
       if (chapterKey) {
         const target = chapterJumpTarget(
           chaptersRef.current ?? [],
@@ -333,11 +309,7 @@ export function usePlayerKeyboardShortcuts(opts: {
       }
       if (key === "escape") {
         releaseSpaceHoldIfNeeded();
-        if (settingsOpen) {
-          e.preventDefault();
-          onSettingsOpenChange(false);
-          ping();
-        } else if (cinemaMode) {
+        if (cinemaMode) {
           e.preventDefault();
           onExitCinema();
           ping();
@@ -478,10 +450,9 @@ export function usePlayerKeyboardShortcuts(opts: {
     onToggleCinema,
     ping,
     releaseHold2xLease,
-    settingsOpen,
+    menusOpen,
     shellRef,
     toggleFs,
-    onSettingsOpenChange,
     globalShortcuts,
   ]);
 

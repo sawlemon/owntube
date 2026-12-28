@@ -281,28 +281,32 @@ export function StatsForNerdsOverlay({
   if (!on) return null;
   return (
     <div
-      // Clicks pass through to the player (play/pause) except on the close button.
-      className="absolute left-3 top-3 z-40 max-h-[calc(100%-1.25rem)] max-w-[min(32rem,calc(100%-1.5rem))] overflow-y-auto rounded-[4px] bg-[rgba(28,28,28,0.8)] px-3 pb-2 pt-1.5 text-[11px] leading-[1.4] text-white shadow-lg"
+      // The panel takes pointer events inside its own bounds so it can scroll
+      // and its text can be selected; taps outside it still reach the player.
+      className="ot-hide-scrollbar absolute left-3 top-3 z-40 w-[min(32rem,calc(100%-1.5rem))] max-h-[calc(100%-1.25rem)] overflow-x-hidden overflow-y-auto rounded-[4px] bg-[rgba(28,28,28,0.8)] px-3 pb-2 text-[11px] leading-[1.4] text-white shadow-lg"
     >
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          toggle();
-        }}
-        aria-label="Close stats for nerds"
-        className="float-right ml-2 text-[10px] leading-none text-white/80 hover:text-white"
-      >
-        [X]
-      </button>
-      <table className="border-separate border-spacing-x-0">
+      {/* Sticky so the close control stays reachable while the rows scroll. */}
+      <div className="sticky top-0 z-10 -mx-3 flex justify-end bg-[rgba(28,28,28,0.95)] px-3 pt-1.5">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggle();
+          }}
+          aria-label="Close stats for nerds"
+          className="flex h-10 w-10 items-center justify-center rounded text-xs text-white/80 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+        >
+          [X]
+        </button>
+      </div>
+      <table className="w-full table-fixed border-separate border-spacing-x-0">
         <tbody>
           {rows.map(([label, value]) => (
             <tr key={label}>
-              <td className="whitespace-nowrap pr-2 text-right align-top text-white/75">
+              <td className="w-[5.5rem] whitespace-nowrap pr-2 text-right align-top text-white/75">
                 {label}
               </td>
-              <td className="align-top break-words">{value}</td>
+              <td className="min-w-0 wrap-anywhere align-top">{value}</td>
             </tr>
           ))}
         </tbody>

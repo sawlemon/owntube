@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   dashQualityModel,
   hlsQualityModel,
+  nativeQualityModel,
   qualityItemLabel,
   qualityShortLabel,
 } from "@/components/player/player-quality";
@@ -92,5 +93,65 @@ describe("hlsQualityModel", () => {
 
   it("has no menu without levels to choose from (native HLS)", () => {
     expect(hlsQualityModel(hls({ items: [] })).kind).toBe("none");
+  });
+});
+
+describe("nativeQualityModel", () => {
+  const options = [
+    { value: "auto", label: "Auto" },
+    { value: "360", label: "360p" },
+    { value: "720", label: "720p" },
+    { value: "best", label: "Best available" },
+  ];
+
+  it("shows the actual playing resolution on the Auto row", () => {
+    const q = nativeQualityModel({
+      options,
+      value: "auto",
+      playingLabel: "720p",
+      onChange: vi.fn(),
+    });
+    expect(q.kind === "progressive" && q.index).toBe(0);
+    expect(qualityItemLabel(q, 0)).toBe("Auto (720p)");
+    expect(qualityShortLabel(q)).toBe("Auto (720p)");
+  });
+
+  it("selects a session rung and reports its value without persisting", () => {
+    const onChange = vi.fn();
+    const q = nativeQualityModel({
+      options,
+      value: "720",
+      playingLabel: "720p",
+      onChange,
+    });
+    if (q.kind !== "progressive") throw new Error("no menu");
+    expect(q.index).toBe(2);
+    expect(qualityItemLabel(q, 2)).toBe("720p");
+    expect(qualityShortLabel(q)).toBe("720p");
+    q.setIndex(3);
+    expect(onChange).toHaveBeenLastCalledWith("best");
+    q.setIndex(0);
+    expect(onChange).toHaveBeenLastCalledWith("auto");
+  });
+
+  it("shows actual resolution when it differs from the pinned row", () => {
+    const q = nativeQualityModel({
+      options,
+      value: "best",
+      playingLabel: "360p",
+      onChange: vi.fn(),
+    });
+    expect(qualityItemLabel(q, 3)).toBe("Best available (360p)");
+    expect(qualityShortLabel(q)).toBe("Best available (360p)");
+  });
+
+  it("has no menu when only Auto is determinable", () => {
+    expect(
+      nativeQualityModel({
+        options: [{ value: "auto", label: "Auto" }],
+        value: "auto",
+        onChange: vi.fn(),
+      }).kind,
+    ).toBe("none");
   });
 });

@@ -134,6 +134,12 @@ export function useDashPlayback(
   defaultQualityHeightCap: number | null = 1080,
   /** Jump to the single best representation on entering fullscreen, restoring whatever was active on exit. */
   fullscreenAutoBest = false,
+  /**
+   * Captured play/pause intent for a quality-lock manifest swap. Undefined on
+   * the initial source, when `autoPlay` decides; on a swap, overrides it so a
+   * deliberately paused video stays paused at the restored position.
+   */
+  sourceResumePlaying?: boolean,
 ): DashQualityState {
   const playerRef = useRef<MediaPlayerClass | null>(null);
   // Held in a ref so a new callback identity (parent re-render) does not tear
@@ -144,6 +150,8 @@ export function useDashPlayback(
   startAtRef.current = startAtSeconds;
   const autoPlayRef = useRef(autoPlay);
   autoPlayRef.current = autoPlay;
+  const sourceResumePlayingRef = useRef(sourceResumePlaying);
+  sourceResumePlayingRef.current = sourceResumePlaying;
   const defaultCapRef = useRef(defaultQualityHeightCap);
   defaultCapRef.current = defaultQualityHeightCap;
   const fullscreenAutoBestRef = useRef(fullscreenAutoBest);
@@ -261,8 +269,12 @@ export function useDashPlayback(
         },
       });
       // dash.js plays itself when initialized with autoplay; when the
-      // browser's autoplay policy refuses that, start muted instead.
+      // browser's autoplay policy refuses that, start muted instead. Never
+      // force playback for a source swap captured while paused.
+      const shouldAutoPlay =
+        sourceResumePlayingRef.current ?? autoPlayRef.current;
       player.on("playbackNotAllowed", () => {
+        if (!shouldAutoPlay) return;
         void retryAutoplayMuted(video);
       });
       player.on("error", (e: DashErrorEvent) => {
@@ -537,7 +549,7 @@ export function useDashPlayback(
       player.initialize(
         video,
         manifestUrl,
-        autoPlayRef.current,
+        shouldAutoPlay,
         typeof start === "number" && Number.isFinite(start) && start > 0
           ? start
           : Number.NaN,

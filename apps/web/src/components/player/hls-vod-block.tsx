@@ -14,9 +14,13 @@ import {
   type AudioModel,
   dashQualityModel,
   hlsQualityModel,
+  nativeQualityModel,
   type QualityModel,
 } from "@/components/player/player-quality";
-import { useLoopMode } from "@/components/player/player-settings-store";
+import {
+  useLoopMode,
+  useSleepTimer,
+} from "@/components/player/player-settings-store";
 import { readEngineStats } from "@/components/player/player-stats";
 import type { SponsorBlockChromeProps } from "@/components/player/player-types";
 import { useBackgroundPlayback } from "@/hooks/use-background-playback";
@@ -28,6 +32,17 @@ import { useHlsVodPlayback } from "@/hooks/use-hls-vod-playback";
 import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
 import { dashCodecTargetHeight } from "@/lib/default-playback-quality";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
+import { prefersNativeHls } from "@/lib/native-hls";
+import {
+  type HlsMasterVariant,
+  nativeLoopEnabled,
+  nativeQualityFromLock,
+  nativeQualityOptions,
+  nativeQualityParams,
+  parseHlsMasterVariants,
+  stripQualityParams,
+} from "@/lib/player-settings";
+import { qualityLabel } from "@/lib/quality-label";
 import {
   playbackQualityParams,
   type QualityLock,
@@ -39,6 +54,10 @@ import {
   useShortsAudioPersist,
   useShortsUnmuteAfterPlay,
 } from "@/lib/shorts-audio-pref";
+import {
+  captureSourceResume,
+  resumeIntentForSource,
+} from "@/lib/source-swap-resume";
 import { cn } from "@/lib/utils";
 import type { VideoChapter } from "@/lib/video-chapters";
 import type { VideoHeatmap } from "@/server/catalog/types";
@@ -91,8 +110,8 @@ export function HlsVodBlock({
   restoredMuted,
   onVideoIntrinsics,
   defaultQualityHeightCap = 1080,
+  /** Persistent account quality lock: baseline only for the in-player picker. */
   qualityLock = "off",
-  onQualityLockChange,
   fullscreenAutoBestQuality = false,
   dvr = false,
   dash,
@@ -134,9 +153,8 @@ export function HlsVodBlock({
   onVideoIntrinsics?: (width: number, height: number) => void;
   /** DASH ABR ceiling (both windowed and fullscreen) — null means uncapped. */
   defaultQualityHeightCap?: number | null;
-  /** Pin a resolution via manifest filtering (works on native HLS too). */
+  /** Persistent account quality lock; the in-player picker only starts from it. */
   qualityLock?: QualityLock;
-  onQualityLockChange?: (lock: QualityLock) => void;
   /** Jump to the best DASH quality on entering fullscreen, restore on exit. */
   fullscreenAutoBestQuality?: boolean;
   /** Post-live DVR: plays as HLS everywhere. */
@@ -153,6 +171,101 @@ export function HlsVodBlock({
     if (!onPlaybackError) return;
     window.setTimeout(() => onPlaybackError(), 0);
   }, [onPlaybackError]);
+
+  /**
+   * Plain `<video>` URL playback with no level API (iPhone/iPad native HLS, or
+   * a browser where hls.js cannot run). Probing up front keeps the first
+   * manifest URL consistent with the session picker; the HLS hook confirms it
+   * after mount.
+   */
+  const [noLevelHls, setNoLevelHls] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const probe = document.createElement("video");
+    return prefersNativeHls({
+      canPlayNativeHls:
+        probe.canPlayType("application/vnd.apple.mpegurl") !== "" ||
+        probe.canPlayType("application/x-mpegURL") !== "",
+      hasRealMediaSource: "MediaSource" in window,
+      iosLike: isIosLikeBrowser(),
+    });
+  });
+  const [masterVariants, setMasterVariants] = useState<HlsMasterVariant[]>([]);
+  const [playingVariant, setPlayingVariant] = useState<HlsMasterVariant | null>(
+    null,
+  );
+  const [sessionQualityOverride, setSessionQualityOverride] = useState<
+    string | null
+  >(null);
+  // A new video (or a new account lock) starts from the baseline again; an
+  // in-player pick lives only for this video and never writes settings/storage.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new video or account baseline.
+  useEffect(() => {
+    setSessionQualityOverride(null);
+  }, [reactKey, qualityLock]);
+
+  // The unfiltered signed master lists every variant this video offers (the
+  // playback URL itself may be filtered by `height`/`maxHeight`). Public media
+  // route, no auth or cookies needed.
+  useEffect(() => {
+    if (!noLevelHls || !src) return;
+    const controller = new AbortController();
+    setMasterVariants([]);
+    void fetch(stripQualityParams(src), {
+      credentials: "omit",
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((text) => {
+        if (!controller.signal.aborted) {
+          setMasterVariants(parseHlsMasterVariants(text));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [noLevelHls, src]);
+
+  // Intrinsic decoded size: the real resolution playing now, used to label the
+  // root Quality row and to degrade gracefully when the master can't be read.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the <video> is keyed by reactKey.
+  useEffect(() => {
+    const v = videoRef.current;
+    setPlayingVariant(null);
+    if (!v) return;
+    const report = () => {
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        setPlayingVariant({ width: v.videoWidth, height: v.videoHeight });
+      }
+    };
+    v.addEventListener("loadedmetadata", report);
+    v.addEventListener("resize", report);
+    report();
+    return () => {
+      v.removeEventListener("loadedmetadata", report);
+      v.removeEventListener("resize", report);
+    };
+  }, [videoRef, reactKey]);
+
+  const nativeOptions = useMemo(
+    () => nativeQualityOptions(masterVariants, playingVariant),
+    [masterVariants, playingVariant],
+  );
+  const sessionQuality =
+    sessionQualityOverride ?? nativeQualityFromLock(qualityLock, nativeOptions);
+  const pickSessionQuality = useCallback((value: string) => {
+    setSessionQualityOverride(value);
+  }, []);
+  const nativeModel = useMemo(
+    () =>
+      nativeQualityModel({
+        options: nativeOptions,
+        value: sessionQuality,
+        playingLabel: playingVariant
+          ? qualityLabel(playingVariant.width, playingVariant.height)
+          : null,
+        onChange: pickSessionQuality,
+      }),
+    [nativeOptions, sessionQuality, playingVariant, pickSessionQuality],
+  );
 
   // Play the DASH manifest where the browser can MSE-decode a better ladder
   // (VP9/AV1 → >1080p; HLS is AVC-only), else the HLS one. iOS keeps native
@@ -212,15 +325,18 @@ export function HlsVodBlock({
   ]);
   const decided = dashDecision?.key === reactKey;
   const dashSrc = decided ? dashDecision.src : null;
-  // HLS (both hls.js and iPhone/iPad native) reads the same manifest URL:
-  // a lock filters to one rung there; otherwise the default quality caps ABR.
+  // HLS (hls.js or native) reads the same manifest URL. Native/no-level-API
+  // playback uses the session-only pick; engines with a level API keep using
+  // the persistent account lock as before.
   const effectiveHlsSrc = useMemo(
     () =>
       withQueryParams(
         src,
-        playbackQualityParams(qualityLock, defaultQualityHeightCap),
+        noLevelHls
+          ? nativeQualityParams(sessionQuality, defaultQualityHeightCap)
+          : playbackQualityParams(qualityLock, defaultQualityHeightCap),
       ),
-    [src, qualityLock, defaultQualityHeightCap],
+    [src, noLevelHls, sessionQuality, qualityLock, defaultQualityHeightCap],
   );
   // Failures reach `emitPlaybackError` only through the playback hooks, never
   // from the <video>'s own error event: while dash.js owns the element its
@@ -265,64 +381,45 @@ export function HlsVodBlock({
 
   const hlsSrc = decided && !dashSrc ? effectiveHlsSrc : "";
   // A quality-lock change swaps the signed manifest (filtered by the gateway).
-  // Resume at the current position, and playing state, instead of restarting.
-  const prevPlaybackSrcRef = useRef<{ hls: string; dash: string | null }>({
-    hls: hlsSrc,
-    dash: dashSrc,
+  // Capture the viewer's exact position and play/pause intent before the new
+  // source attaches, so both engines restore it instead of restarting or
+  // autoplaying a deliberately paused video.
+  const currentSource = { hls: hlsSrc, dash: dashSrc };
+  const prevSourceRef = useRef(currentSource);
+  const pendingResumeRef =
+    useRef<ReturnType<typeof captureSourceResume>["pending"]>(null);
+  const captured = captureSourceResume({
+    previous: prevSourceRef.current,
+    current: currentSource,
+    video: videoRef.current,
+    pending: pendingResumeRef.current,
   });
-  const pendingResumeRef = useRef<{
-    hls: string;
-    dash: string | null;
-    at: number;
-    playing: boolean;
-  } | null>(null);
-  if (
-    prevPlaybackSrcRef.current.hls !== hlsSrc ||
-    prevPlaybackSrcRef.current.dash !== dashSrc
-  ) {
-    const v = videoRef.current;
-    const hadSource =
-      Boolean(prevPlaybackSrcRef.current.hls) ||
-      Boolean(prevPlaybackSrcRef.current.dash);
-    if (
-      v &&
-      hadSource &&
-      Number.isFinite(v.currentTime) &&
-      v.currentTime > 0.25
-    ) {
-      pendingResumeRef.current = {
-        hls: hlsSrc,
-        dash: dashSrc,
-        at: v.currentTime,
-        playing: !v.paused && !v.ended,
-      };
-    }
-    prevPlaybackSrcRef.current = { hls: hlsSrc, dash: dashSrc };
-  }
-  const pendingResume =
-    pendingResumeRef.current &&
-    pendingResumeRef.current.hls === hlsSrc &&
-    pendingResumeRef.current.dash === dashSrc
-      ? pendingResumeRef.current
-      : null;
-  const resumeAt = pendingResume?.at;
+  prevSourceRef.current = captured.previous;
+  pendingResumeRef.current = captured.pending;
+  const pendingResume = resumeIntentForSource(captured.pending, currentSource);
+  const resumeAt =
+    pendingResume?.at ??
+    (fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds);
+  // undefined on the initial source → hooks use their normal autoplay prop;
+  // on a source swap → the captured play/pause intent wins.
+  const sourceResumePlaying = pendingResume?.playing;
 
   const hlsAudio = useHlsVodPlayback(
     videoRef,
     hlsSrc,
     reactKey,
-    resumeAt ??
-      (fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds),
+    resumeAt,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
     emitPlaybackError,
     fallbackStart?.key === reactKey ? fallbackStart.bandwidthBps : undefined,
+    sourceResumePlaying,
   );
 
   const dashQuality = useDashPlayback(
     videoRef,
     dashSrc ?? "",
     reactKey,
-    resumeAt ?? startAtSeconds,
+    pendingResume?.at ?? startAtSeconds,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
     () => {
       const video = videoRef.current;
@@ -342,16 +439,24 @@ export function HlsVodBlock({
     },
     defaultQualityHeightCap,
     fullscreenAutoBestQuality,
+    sourceResumePlaying,
   );
+  // hls.js reports native playback when it falls back to a plain URL (level API
+  // unavailable); follow that for the session picker and manifest params.
+  useEffect(() => {
+    if (!dashSrc && hlsAudio.native) setNoLevelHls(true);
+  }, [dashSrc, hlsAudio.native]);
+
   // DASH: dash.js's representations (see dashQualityModel). HLS on hls.js:
   // its AVC levels (to 1080p), so a stream that fell back from DASH can still
-  // be put back on a higher quality by hand. Native HLS has no level API.
+  // be put back on a higher quality by hand. Native HLS has no level API, so
+  // it uses the session-only picker built from the master's actual variants.
   const hlsQuality = hlsAudio.quality;
-  const qualityModel: QualityModel = useMemo(
-    () =>
-      dashSrc ? dashQualityModel(dashQuality) : hlsQualityModel(hlsQuality),
-    [dashSrc, dashQuality, hlsQuality],
-  );
+  const qualityModel: QualityModel = useMemo(() => {
+    if (dashSrc) return dashQualityModel(dashQuality);
+    if (hlsQuality.items.length >= 2) return hlsQualityModel(hlsQuality);
+    return noLevelHls ? nativeModel : { kind: "none" };
+  }, [dashSrc, dashQuality, hlsQuality, noLevelHls, nativeModel]);
 
   // Language picker rows come from whichever engine is active: dash.js's
   // manifest tracks on the DASH upgrade path, hls.js/native renditions
@@ -419,34 +524,7 @@ export function HlsVodBlock({
     true,
   );
   const loopOn = useLoopMode((s) => s.on);
-
-  // Apply the resume after a quality-lock source swap (the hook seeks on its
-  // own loadedmetadata handler; this restores the play state too).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the source swap.
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    const pending = pendingResumeRef.current;
-    if (!pending || pending.hls !== hlsSrc || pending.dash !== dashSrc) return;
-    let cancelled = false;
-    const apply = () => {
-      if (cancelled) return;
-      const pr = pendingResumeRef.current;
-      if (!pr) return;
-      try {
-        if (Number.isFinite(pr.at) && pr.at > 0) v.currentTime = pr.at;
-      } catch {
-        /* not seekable yet */
-      }
-      if (pr.playing) void v.play().catch(() => {});
-      pendingResumeRef.current = null;
-    };
-    v.addEventListener("loadedmetadata", apply, { once: true });
-    return () => {
-      cancelled = true;
-      v.removeEventListener("loadedmetadata", apply);
-    };
-  }, [hlsSrc, dashSrc, videoRef]);
+  const sleepTimerKind = useSleepTimer((s) => s.timer.kind);
 
   useReportVideoIntrinsics(videoRef, onVideoIntrinsics);
 
@@ -518,7 +596,7 @@ export function HlsVodBlock({
         ref={videoRef}
         poster={shortsMode ? undefined : poster}
         muted={shortsMode}
-        loop={loopOn && !shortsMode}
+        loop={nativeLoopEnabled(loopOn, sleepTimerKind) && !shortsMode}
         playsInline
         x-webkit-airplay="allow"
         preload="auto"
@@ -553,8 +631,6 @@ export function HlsVodBlock({
         quality={qualityModel}
         audio={audioModel}
         captions={captionModel}
-        qualityLock={qualityLock}
-        onQualityLockChange={onQualityLockChange}
         settingsOpen={settingsOpen}
         onSettingsOpenChange={onSettingsOpenChange}
         cinemaMode={cinemaMode}

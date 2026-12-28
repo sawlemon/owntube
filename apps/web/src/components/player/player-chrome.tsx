@@ -105,8 +105,6 @@ export function PlayerChrome({
   quality,
   audio,
   captions,
-  qualityLock,
-  onQualityLockChange,
   settingsOpen,
   onSettingsOpenChange,
   cinemaMode,
@@ -151,7 +149,16 @@ export function PlayerChrome({
   }, [videoId]);
   const [hydrated, setHydrated] = useState(false);
   const { active: fsActive, toggle: toggleFs } = useFullscreenShell(shellRef);
-  const { visible, ping, hide } = useIdleVisible(adapter.paused, settingsOpen);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const settingsMenuOpen = settingsOpen && !shortsMode;
+  // Player shortcuts stand down while any menu or the touch sheet is open;
+  // the controls also stay visible so the settings trigger stays reachable.
+  const menusOpen = settingsMenuOpen || mobileMenuOpen || contextMenu !== null;
+  const { visible, ping, hide } = useIdleVisible(adapter.paused, menusOpen);
   // A mouse pointer over the player keeps the controls up (a click there
   // plays and pauses, so hovering is how the controls are reached). Not in
   // fullscreen, where the pointer is always over it: there they fade after a
@@ -227,11 +234,6 @@ export function PlayerChrome({
   const previousLabel =
     queueHistoryLength > 0 ? "Previous (Shift+P)" : "Back to start";
   const nextLabel = nextUp ? `Next: ${nextUp.title} (Shift+N)` : "Next";
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{
-    x: number;
-    y: number;
-  } | null>(null);
   const statsToggle = useStatsForNerds((st) => st.toggle);
   const resetLoop = useLoopMode((st) => st.reset);
   const sleepTimer = useSleepTimer((st) => st.timer);
@@ -325,13 +327,14 @@ export function PlayerChrome({
     adapter,
     shellRef,
     fsActive,
-    settingsOpen,
+    settingsOpen: settingsMenuOpen,
+    sheetOpen: mobileMenuOpen,
+    contextMenuOpen: contextMenu !== null,
     cinemaMode,
     ping,
     toggleFs,
     onExitCinema,
     onToggleCinema,
-    onSettingsOpenChange,
     onSeekKey: (delta) => seekBy(delta, "key"),
     onSeekHold: startSeekHold,
     onSeekHoldEnd: endSeekHold,
@@ -358,7 +361,7 @@ export function PlayerChrome({
     const onTouch = () => ping();
     const onLeave = () => {
       setOverControls(false);
-      if (!adapter.paused && !settingsOpen) hide();
+      if (!adapter.paused && !menusOpen) hide();
     };
     el.addEventListener("mousemove", onMove);
     el.addEventListener("mouseleave", onLeave);
@@ -368,7 +371,7 @@ export function PlayerChrome({
       el.removeEventListener("mouseleave", onLeave);
       el.removeEventListener("touchstart", onTouch);
     };
-  }, [shellRef, ping, hide, adapter.paused, settingsOpen]);
+  }, [shellRef, ping, hide, adapter.paused, menusOpen]);
 
   useEffect(() => {
     if (fsActive && cinemaMode) onExitCinema();
@@ -1287,8 +1290,6 @@ export function PlayerChrome({
           captions={captions}
           rate={adapter.playbackRate}
           setRate={(r) => adapter.setPlaybackRate(r)}
-          qualityLock={qualityLock}
-          onQualityLockChange={onQualityLockChange}
           durationSeconds={adapter.duration}
           currentTimeSeconds={adapter.currentTime}
           videoId={videoId}
@@ -1296,7 +1297,7 @@ export function PlayerChrome({
         />
       ) : null}
 
-      {settingsOpen && !shortsMode ? (
+      {settingsMenuOpen ? (
         <SettingsMenu
           key={
             quality.kind === "progressive"
@@ -1308,8 +1309,6 @@ export function PlayerChrome({
           captions={captions}
           rate={adapter.playbackRate}
           setRate={(r) => adapter.setPlaybackRate(r)}
-          qualityLock={qualityLock}
-          onQualityLockChange={onQualityLockChange}
           durationSeconds={adapter.duration}
           currentTimeSeconds={adapter.currentTime}
           videoId={videoId}

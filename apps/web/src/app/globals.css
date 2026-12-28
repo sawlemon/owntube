@@ -802,6 +802,7 @@ video[data-native-pip] {
   display: flex;
   flex-direction: column;
   align-items: center;
+  max-width: 100%;
   gap: 0.14em;
   text-align: center;
   font-weight: 500;
@@ -825,16 +826,19 @@ video[data-native-pip] {
 }
 
 /* Roll-up: every line renders at full brightness and keeps its authored
-   break — cue lines never rewrap. Each line carries its own background box so
-   it hugs its text (per-line, not one block for the whole cue). */
+   break. Each line carries its own background box so it hugs its text
+   (per-line, not one block for the whole cue), and wraps within the player
+   width at large font sizes instead of being clipped. */
 .ot-caption__line {
   display: block;
   /* Hug the text so the background ends where the words do, never stretching
-     to a full block. */
+     to a full block. When a line is too long to fit, it wraps inside this
+     box instead of overflowing the player. */
   width: fit-content;
   max-width: 100%;
   align-self: center;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   border-radius: 0.25rem;
   padding: 0.06em 0.4em;
   background-color: var(--ot-cap-line-bg, rgb(0 0 0 / 0.55));

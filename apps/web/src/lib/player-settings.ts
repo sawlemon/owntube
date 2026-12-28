@@ -5,6 +5,9 @@
  * of truth and the formatting is unit-tested.
  */
 
+import { qualityLabel, qualityLabelHeight } from "@/lib/quality-label";
+import { type QualityLock, qualityLockTarget } from "@/lib/quality-lock";
+
 export const MIN_PLAYBACK_RATE = 0.25;
 export const MAX_PLAYBACK_RATE = 2;
 export const PLAYBACK_RATE_STEP = 0.05;
@@ -395,21 +398,133 @@ export function sleepTimerMenuValue(
   return `${remainingMin} min`;
 }
 
-/* ------------------------------- Quality lock ----------------------------- */
+/**
+ * Whether the `<video>` element may use native `loop`. Native looping
+ * suppresses the `ended` event that "End of video" relies on, so the sleep
+ * timer wins over Loop (minutes timers and Loop can coexist).
+ */
+export function nativeLoopEnabled(
+  loopOn: boolean,
+  timerKind: SleepTimerValue["kind"],
+): boolean {
+  return loopOn && timerKind !== "end";
+}
 
-/** Native-HLS / no-level-API quality picker, in YouTube's descending order. */
-export const NATIVE_QUALITY_OPTIONS: { value: string; label: string }[] = [
-  { value: "best", label: "Best available" },
-  { value: "1080p", label: "1080p" },
-  { value: "720p", label: "720p" },
-  { value: "480p", label: "480p" },
-  { value: "360p", label: "360p" },
-  { value: "off", label: "Auto" },
-];
+/* --------------------------- Native HLS quality --------------------------- */
 
-/** Root-row value for the quality lock ("Best" / "1080p" / "Auto"). */
-export function nativeQualityMenuValue(lock: string): string {
-  if (lock === "off") return "Auto";
-  if (lock === "best") return "Best";
-  return lock;
+/**
+ * A session-only quality pick for native HLS / browsers with no level API:
+ * `"auto"` (ABR with the default cap), `"best"` (uncapped highest rung), or a
+ * numeric gateway height to pin via `?height=`. Never written to the account
+ * settings or localStorage — the account quality lock is only the baseline.
+ */
+export type NativeQualityOption = { value: string; label: string };
+export type HlsMasterVariant = { width: number; height: number };
+
+/** Parse the RESOLUTION of each video variant in an HLS master playlist. */
+export function parseHlsMasterVariants(playlist: string): HlsMasterVariant[] {
+  const variants: HlsMasterVariant[] = [];
+  for (const line of playlist.split(/\r?\n/)) {
+    if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+    const match = /RESOLUTION=(\d+)x(\d+)/i.exec(line);
+    if (!match) continue;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (width > 0 && height > 0) variants.push({ width, height });
+  }
+  return variants;
+}
+
+/** The picture height the gateway filters by (`qualityHeight` = short side). */
+function masterVariantHeight(v: HlsMasterVariant): number {
+  return Math.min(v.width, v.height);
+}
+
+/**
+ * Quality rows in ascending rung order so the menu lists them highest-first
+ * with "Auto" at the bottom (as YouTube does). Only rungs the master playlist
+ * actually offers are listed; when the playlist can't be read, degrade to Auto
+ * plus the resolution actually playing instead of guessing rungs.
+ */
+export function nativeQualityOptions(
+  variants: readonly HlsMasterVariant[],
+  playing?: HlsMasterVariant | null,
+): NativeQualityOption[] {
+  const auto: NativeQualityOption = { value: "auto", label: "Auto" };
+  const byRung = new Map<number, NativeQualityOption>();
+  for (const v of variants) {
+    const rung = qualityLabelHeight(v.width, v.height);
+    if (rung <= 0 || byRung.has(rung)) continue;
+    byRung.set(rung, {
+      value: String(masterVariantHeight(v)),
+      label: `${rung}p`,
+    });
+  }
+  if (byRung.size > 0) {
+    return [
+      auto,
+      ...[...byRung.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([, option]) => option),
+      { value: "best", label: "Best available" },
+    ];
+  }
+  if (playing && playing.width > 0 && playing.height > 0) {
+    return [
+      auto,
+      {
+        value: String(masterVariantHeight(playing)),
+        label: qualityLabel(playing.width, playing.height),
+      },
+    ];
+  }
+  return [auto];
+}
+
+/** Seed the session picker from the persistent account lock (baseline only). */
+export function nativeQualityFromLock(
+  lock: QualityLock,
+  options: readonly NativeQualityOption[],
+): string {
+  const target = qualityLockTarget(lock);
+  if (target === null) return "auto";
+  const heights = options
+    .map((o) => ({ value: o.value, height: Number(o.value) }))
+    .filter((o) => Number.isInteger(o.height) && o.height > 0)
+    .sort((a, b) => a.height - b.height);
+  if (target === "best") {
+    return options.some((o) => o.value === "best")
+      ? "best"
+      : (heights.at(-1)?.value ?? "auto");
+  }
+  // Gateway's `height` picks the nearest lower rung; keep the menu in sync.
+  const pick = [...heights].reverse().find((o) => o.height <= target);
+  return (pick ?? heights[0])?.value ?? "auto";
+}
+
+/** Manifest query params for a session-only quality pick. */
+export function nativeQualityParams(
+  value: string,
+  defaultHeightCap: number | null,
+): { height?: string; maxHeight?: string } {
+  return value === "auto"
+    ? defaultHeightCap === null
+      ? {}
+      : { maxHeight: String(defaultHeightCap) }
+    : { height: value };
+}
+
+/** Strip quality filters from a signed master URL without touching its signature. */
+export function stripQualityParams(url: string): string {
+  const i = url.indexOf("?");
+  if (i < 0) return url;
+  const base = url.slice(0, i);
+  const kept = url
+    .slice(i + 1)
+    .split("&")
+    .filter((entry) => {
+      const key = entry.split("=", 1)[0];
+      return key !== "height" && key !== "maxHeight";
+    });
+  return kept.length > 0 ? `${base}?${kept.join("&")}` : base;
 }
