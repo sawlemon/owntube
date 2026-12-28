@@ -16,6 +16,11 @@ import type {
   CaptionTrack,
   VideoPlayerPayload,
 } from "@/components/player/player-payload";
+import {
+  hydratePlayerSettings,
+  useAmbientMode,
+  useSleepTimer,
+} from "@/components/player/player-settings-store";
 import type { SponsorBlockChromeProps } from "@/components/player/player-types";
 import {
   playFromQueue,
@@ -45,6 +50,7 @@ import {
   DEFAULT_QUALITY_LOCK,
   type QualityLock,
   readQualityLock,
+  writeQualityLock,
 } from "@/lib/quality-lock";
 import type { SponsorBlockPrefs } from "@/lib/sponsorblock-prefs";
 import { cn } from "@/lib/utils";
@@ -155,7 +161,58 @@ export function VideoPlayer({
   isLive = false,
   offerYouTubeLink = false,
 }: VideoPlayerProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   const playerMediaRootRef = useRef<HTMLDivElement>(null);
+  const ambientOn = useAmbientMode((s) => s.on);
+  const [ambientGlow, setAmbientGlow] = useState<{
+    a: string;
+    b: string;
+  } | null>(null);
+  useEffect(() => {
+    hydratePlayerSettings();
+  }, []);
+  // Ambient mode: sample two average colours from the playing video and glow
+  // them around the player (YouTube's cinematic lighting).
+  useEffect(() => {
+    if (!ambientOn || shortsMode || miniMode) {
+      setAmbientGlow(null);
+      return;
+    }
+    const root = rootRef.current;
+    if (!root) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = 2;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    const sample = () => {
+      const v = root.querySelector("video");
+      if (!v || v.readyState < 2 || !v.videoWidth) return;
+      try {
+        ctx.drawImage(v, 0, 0, 2, 1);
+        const d = ctx.getImageData(0, 0, 2, 1).data;
+        const left = `rgb(${d[0]}, ${d[1]}, ${d[2]})`;
+        const right = `rgb(${d[4]}, ${d[5]}, ${d[6]})`;
+        setAmbientGlow((prev) =>
+          prev && prev.a === left && prev.b === right
+            ? prev
+            : { a: left, b: right },
+        );
+      } catch {
+        /* cross-origin frame: leave ambient off */
+      }
+    };
+    sample();
+    const id = window.setInterval(sample, 1500);
+    return () => window.clearInterval(id);
+  }, [ambientOn, shortsMode, miniMode]);
+  const ambientStyle =
+    ambientOn && !shortsMode && !miniMode && ambientGlow
+      ? {
+          boxShadow: `0 0 55px 10px ${ambientGlow.a}, 0 0 110px 28px ${ambientGlow.b}`,
+          transition: "box-shadow 500ms ease",
+        }
+      : undefined;
   // Autoplay on the full watch page only (never in the mini player or Shorts,
   // which have their own autoplay semantics).
   const watchAutoplay = autoplayOnWatch && !miniMode && !shortsMode;
@@ -244,9 +301,16 @@ export function VideoPlayer({
   const dashQualityHeightCap = heightCapForDefaultQuality(
     resolvedDefaultQuality,
   );
-  const resolvedQualityLock =
-    qualityLockProp ??
-    (typeof window === "undefined" ? DEFAULT_QUALITY_LOCK : readQualityLock());
+  const [resolvedQualityLock, setResolvedQualityLock] = useState<QualityLock>(
+    () =>
+      qualityLockProp ??
+      (typeof window === "undefined"
+        ? DEFAULT_QUALITY_LOCK
+        : readQualityLock()),
+  );
+  useEffect(() => {
+    if (qualityLockProp) setResolvedQualityLock(qualityLockProp);
+  }, [qualityLockProp]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [failure, setFailure] = useState<{ src: string; at?: number } | null>(
     null,
@@ -295,6 +359,17 @@ export function VideoPlayer({
   // it off anywhere keeps it off everywhere. localStorage remains only as a
   // signed-out fallback.
   const updateSettingsMutation = trpc.settings.update.useMutation();
+  const changeQualityLock = useCallback(
+    (lock: QualityLock) => {
+      setResolvedQualityLock(lock);
+      writeQualityLock(lock);
+      updateSettingsMutation.mutate(
+        { qualityLock: lock },
+        { onError: () => {} }, // signed out: local mirror still applies
+      );
+    },
+    [updateSettingsMutation.mutate],
+  );
   useEffect(() => {
     if (typeof autoplayNextDefault === "boolean") {
       setAutoplayNext(autoplayNextDefault);
@@ -377,6 +452,10 @@ export function VideoPlayer({
       onEndedExternal?.();
       return;
     }
+    if (useSleepTimer.getState().timer.kind === "end") {
+      useSleepTimer.getState().setOff();
+      return;
+    }
     if (!nextUp || !autoplayNext) return;
     setNextCountdown(3);
   }, [shortsMode, onEndedExternal, nextUp, autoplayNext]);
@@ -385,6 +464,8 @@ export function VideoPlayer({
 
   return (
     <div
+      ref={rootRef}
+      style={ambientStyle}
       className={cn(
         // Shorts stay transparent so the slide's thumbnail backdrop shows while
         // the video buffers (and behind letterboxing); other modes are black.
@@ -500,6 +581,7 @@ export function VideoPlayer({
             onVideoIntrinsics={onVideoIntrinsics}
             defaultQualityHeightCap={dashQualityHeightCap}
             qualityLock={resolvedQualityLock}
+            onQualityLockChange={changeQualityLock}
             fullscreenAutoBestQuality={fullscreenAutoBestQuality}
             dash={effectivePayload.dash}
             dvr={effectivePayload.dvr === true}

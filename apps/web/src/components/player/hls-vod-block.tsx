@@ -16,6 +16,7 @@ import {
   hlsQualityModel,
   type QualityModel,
 } from "@/components/player/player-quality";
+import { useLoopMode } from "@/components/player/player-settings-store";
 import { readEngineStats } from "@/components/player/player-stats";
 import type { SponsorBlockChromeProps } from "@/components/player/player-types";
 import { useBackgroundPlayback } from "@/hooks/use-background-playback";
@@ -91,6 +92,7 @@ export function HlsVodBlock({
   onVideoIntrinsics,
   defaultQualityHeightCap = 1080,
   qualityLock = "off",
+  onQualityLockChange,
   fullscreenAutoBestQuality = false,
   dvr = false,
   dash,
@@ -134,6 +136,7 @@ export function HlsVodBlock({
   defaultQualityHeightCap?: number | null;
   /** Pin a resolution via manifest filtering (works on native HLS too). */
   qualityLock?: QualityLock;
+  onQualityLockChange?: (lock: QualityLock) => void;
   /** Jump to the best DASH quality on entering fullscreen, restore on exit. */
   fullscreenAutoBestQuality?: boolean;
   /** Post-live DVR: plays as HLS everywhere. */
@@ -260,11 +263,56 @@ export function HlsVodBlock({
 
   const shortsShouldPlay = shortsMode && shortsActive && shortsWantsPlay;
 
+  const hlsSrc = decided && !dashSrc ? effectiveHlsSrc : "";
+  // A quality-lock change swaps the signed manifest (filtered by the gateway).
+  // Resume at the current position, and playing state, instead of restarting.
+  const prevPlaybackSrcRef = useRef<{ hls: string; dash: string | null }>({
+    hls: hlsSrc,
+    dash: dashSrc,
+  });
+  const pendingResumeRef = useRef<{
+    hls: string;
+    dash: string | null;
+    at: number;
+    playing: boolean;
+  } | null>(null);
+  if (
+    prevPlaybackSrcRef.current.hls !== hlsSrc ||
+    prevPlaybackSrcRef.current.dash !== dashSrc
+  ) {
+    const v = videoRef.current;
+    const hadSource =
+      Boolean(prevPlaybackSrcRef.current.hls) ||
+      Boolean(prevPlaybackSrcRef.current.dash);
+    if (
+      v &&
+      hadSource &&
+      Number.isFinite(v.currentTime) &&
+      v.currentTime > 0.25
+    ) {
+      pendingResumeRef.current = {
+        hls: hlsSrc,
+        dash: dashSrc,
+        at: v.currentTime,
+        playing: !v.paused && !v.ended,
+      };
+    }
+    prevPlaybackSrcRef.current = { hls: hlsSrc, dash: dashSrc };
+  }
+  const pendingResume =
+    pendingResumeRef.current &&
+    pendingResumeRef.current.hls === hlsSrc &&
+    pendingResumeRef.current.dash === dashSrc
+      ? pendingResumeRef.current
+      : null;
+  const resumeAt = pendingResume?.at;
+
   const hlsAudio = useHlsVodPlayback(
     videoRef,
-    decided && !dashSrc ? effectiveHlsSrc : "",
+    hlsSrc,
     reactKey,
-    fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds,
+    resumeAt ??
+      (fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds),
     shortsShouldPlay || miniShouldAutoplay || autoplay,
     emitPlaybackError,
     fallbackStart?.key === reactKey ? fallbackStart.bandwidthBps : undefined,
@@ -274,7 +322,7 @@ export function HlsVodBlock({
     videoRef,
     dashSrc ?? "",
     reactKey,
-    startAtSeconds,
+    resumeAt ?? startAtSeconds,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
     () => {
       const video = videoRef.current;
@@ -345,7 +393,7 @@ export function HlsVodBlock({
   // or added after loadedmetadata every run played. The manifest carries the
   // same captions in-band meanwhile. Keyed on the active source so a swap hides
   // them again in the same commit, before the new source is attached.
-  const activeSource = `${reactKey}|${dashSrc ?? (decided ? effectiveHlsSrc : "")}`;
+  const activeSource = `${reactKey}|${dashSrc ?? hlsSrc}`;
   const [captionsReadyFor, setCaptionsReadyFor] = useState<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the <video> is keyed by reactKey, so a new stream is a new element to listen on.
   useEffect(() => {
@@ -370,6 +418,35 @@ export function HlsVodBlock({
     reactKey,
     true,
   );
+  const loopOn = useLoopMode((s) => s.on);
+
+  // Apply the resume after a quality-lock source swap (the hook seeks on its
+  // own loadedmetadata handler; this restores the play state too).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the source swap.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const pending = pendingResumeRef.current;
+    if (!pending || pending.hls !== hlsSrc || pending.dash !== dashSrc) return;
+    let cancelled = false;
+    const apply = () => {
+      if (cancelled) return;
+      const pr = pendingResumeRef.current;
+      if (!pr) return;
+      try {
+        if (Number.isFinite(pr.at) && pr.at > 0) v.currentTime = pr.at;
+      } catch {
+        /* not seekable yet */
+      }
+      if (pr.playing) void v.play().catch(() => {});
+      pendingResumeRef.current = null;
+    };
+    v.addEventListener("loadedmetadata", apply, { once: true });
+    return () => {
+      cancelled = true;
+      v.removeEventListener("loadedmetadata", apply);
+    };
+  }, [hlsSrc, dashSrc, videoRef]);
 
   useReportVideoIntrinsics(videoRef, onVideoIntrinsics);
 
@@ -441,6 +518,7 @@ export function HlsVodBlock({
         ref={videoRef}
         poster={shortsMode ? undefined : poster}
         muted={shortsMode}
+        loop={loopOn && !shortsMode}
         playsInline
         x-webkit-airplay="allow"
         preload="auto"
@@ -475,6 +553,8 @@ export function HlsVodBlock({
         quality={qualityModel}
         audio={audioModel}
         captions={captionModel}
+        qualityLock={qualityLock}
+        onQualityLockChange={onQualityLockChange}
         settingsOpen={settingsOpen}
         onSettingsOpenChange={onSettingsOpenChange}
         cinemaMode={cinemaMode}

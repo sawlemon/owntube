@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CAPTIONS_FRAME, FILLED_ICON_PATHS } from "@/lib/action-icon-paths";
 export function PlayIcon({ className }: { className?: string }) {
   return (
@@ -324,5 +325,180 @@ export function NextIcon({ className }: { className?: string }) {
       <title>Next</title>
       <path d="M6 18l8.5-6L6 6v12zm10-12v12h2V6z" />
     </svg>
+  );
+}
+
+/* --------------------- Player settings menu (YouTube-style) ---------------- */
+
+function StrokeIcon({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {children}
+    </svg>
+  );
+}
+
+export function AmbientModeIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <rect x="5" y="6.5" width="14" height="10" rx="1.5" />
+      <path d="M12 2.5v1.5M12 20v1.5M2.5 12H4M20 12h1.5M5.2 4.7l1 1M17.8 18.3l1 1M18.8 4.7l-1 1M6.2 18.3l-1 1" />
+      <path d="M8.5 9.5h7v4h-7z" strokeWidth="1.4" />
+    </StrokeIcon>
+  );
+}
+
+export function AudioTrackIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <circle cx="8.5" cy="7" r="3" />
+      <path d="M2.5 20c0-3.3 2.7-6 6-6s6 2.7 6 6" />
+      <path d="M16.5 7.5c1.6 1.6 1.6 5.4 0 7M19.5 5c3 3 3 9 0 12" />
+    </StrokeIcon>
+  );
+}
+
+export function SleepTimerIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M20.2 14.2A8.3 8.3 0 0 1 9.8 3.8a8.3 8.3 0 1 0 10.4 10.4Z" />
+      <path d="M15.5 4.5v3l2 1.2" />
+    </StrokeIcon>
+  );
+}
+
+export function SpeedIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M5.2 17.5a8 8 0 1 1 13.6 0" />
+      <path d="M12 13.2 16 8.8" />
+      <circle cx="12" cy="13.2" r="1.3" fill="currentColor" stroke="none" />
+    </StrokeIcon>
+  );
+}
+
+export function QualityIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M3 7h18M3 12h18M3 17h18" />
+      <circle cx="8.5" cy="7" r="2" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none" />
+      <circle cx="9.5" cy="17" r="2" fill="currentColor" stroke="none" />
+    </StrokeIcon>
+  );
+}
+
+export function LoopIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M17 2.5 20.5 6 17 9.5" />
+      <path d="M3.5 11V8a2 2 0 0 1 2-2h15" />
+      <path d="M7 21.5 3.5 18 7 14.5" />
+      <path d="M20.5 13v3a2 2 0 0 1-2 2h-15" />
+    </StrokeIcon>
+  );
+}
+
+export function BugIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <rect x="7" y="8" width="10" height="12" rx="5" />
+      <path d="M9 5l-1.5-2M15 5l1.5-2M12 5v3M3.5 11H7M17 11h3.5M3.5 16H7M17 16h3.5M4.5 8l2 1.5M19.5 8l-2 1.5M4.5 19l2-1.5M19.5 19l-2-1.5M12 12v8" />
+    </StrokeIcon>
+  );
+}
+
+export function InfoIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <circle cx="12" cy="12" r="9.2" />
+      <path d="M12 10.5v6" />
+      <circle cx="12" cy="7.4" r="1.1" fill="currentColor" stroke="none" />
+    </StrokeIcon>
+  );
+}
+
+export function CheckIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M4.5 12.5 9.5 17.5 19.5 6.5" strokeWidth="2.2" />
+    </StrokeIcon>
+  );
+}
+
+export function ChevronRightIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="m9 5.5 6.5 6.5L9 18.5" />
+    </StrokeIcon>
+  );
+}
+
+export function ChevronLeftIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M15 5.5 8.5 12 15 18.5" />
+    </StrokeIcon>
+  );
+}
+
+export function MinusIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M5 12h14" />
+    </StrokeIcon>
+  );
+}
+
+export function PlusIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M12 5v14M5 12h14" />
+    </StrokeIcon>
+  );
+}
+
+export function LinkIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11.3 6.5" />
+      <path d="M14 10.5a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.5-1.5" />
+    </StrokeIcon>
+  );
+}
+
+export function LinkTimeIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M9.5 13a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.2 1.2" />
+      <path d="M13.5 11a4 4 0 0 0-5.7 0L5.5 13.3a4 4 0 0 0 5.7 5.7l1.2-1.2" />
+      <circle cx="18.5" cy="18.5" r="3" fill="currentColor" stroke="none" />
+      <path d="M18.5 17v1.8l1.2.8" stroke="white" strokeWidth="1.2" />
+    </StrokeIcon>
+  );
+}
+
+export function ResetIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M4 12a8 8 0 1 0 2.3-5.7" />
+      <path d="M4 4.5v4h4" />
+    </StrokeIcon>
   );
 }

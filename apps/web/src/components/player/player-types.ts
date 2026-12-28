@@ -5,6 +5,7 @@ import type {
   QualityModel,
 } from "@/components/player/player-quality";
 import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
+import type { QualityLock } from "@/lib/quality-lock";
 import type { CastButtonState } from "@/lib/remote-playback";
 import type { SponsorBlockSegment } from "@/lib/sponsorblock";
 import type { SponsorBlockPrefs } from "@/lib/sponsorblock-prefs";
@@ -72,6 +73,9 @@ export type ChromeProps = SponsorBlockChromeProps & {
   quality: QualityModel;
   audio: AudioModel;
   captions: CaptionModel;
+  /** Native HLS / no-level-API quality lock (undefined when the engine has its own menu). */
+  qualityLock?: QualityLock;
+  onQualityLockChange?: (lock: QualityLock) => void;
   settingsOpen: boolean;
   onSettingsOpenChange: (open: boolean) => void;
   cinemaMode: boolean;
