@@ -16,7 +16,10 @@ import {
   hlsQualityModel,
   type QualityModel,
 } from "@/components/player/player-quality";
-import { useLoopMode } from "@/components/player/player-settings-store";
+import {
+  useLoopMode,
+  useSleepTimer,
+} from "@/components/player/player-settings-store";
 import { readEngineStats } from "@/components/player/player-stats";
 import type { SponsorBlockChromeProps } from "@/components/player/player-types";
 import { useBackgroundPlayback } from "@/hooks/use-background-playback";
@@ -28,6 +31,7 @@ import { useHlsVodPlayback } from "@/hooks/use-hls-vod-playback";
 import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
 import { dashCodecTargetHeight } from "@/lib/default-playback-quality";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
+import { nativeLoopEnabled } from "@/lib/player-settings";
 import {
   playbackQualityParams,
   type QualityLock,
@@ -419,6 +423,7 @@ export function HlsVodBlock({
     true,
   );
   const loopOn = useLoopMode((s) => s.on);
+  const sleepTimerKind = useSleepTimer((s) => s.timer.kind);
 
   // Apply the resume after a quality-lock source swap (the hook seeks on its
   // own loadedmetadata handler; this restores the play state too).
@@ -518,7 +523,7 @@ export function HlsVodBlock({
         ref={videoRef}
         poster={shortsMode ? undefined : poster}
         muted={shortsMode}
-        loop={loopOn && !shortsMode}
+        loop={nativeLoopEnabled(loopOn, sleepTimerKind) && !shortsMode}
         playsInline
         x-webkit-airplay="allow"
         preload="auto"

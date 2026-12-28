@@ -3,6 +3,7 @@ import {
   captionOptionValue,
   captionStyleVars,
   DEFAULT_CAPTION_STYLE,
+  nativeLoopEnabled,
   nativeQualityMenuValue,
   normalizeCaptionStyle,
   normalizePlaybackRate,
@@ -109,6 +110,19 @@ describe("sleep timer helpers", () => {
         1_000_000,
       ),
     ).toBe("30 min");
+  });
+});
+
+describe("native loop vs sleep timer", () => {
+  it("lets Loop work when the sleep timer is off or a minutes timer is active", () => {
+    expect(nativeLoopEnabled(true, "off")).toBe(true);
+    expect(nativeLoopEnabled(true, "minutes")).toBe(true);
+    expect(nativeLoopEnabled(false, "off")).toBe(false);
+  });
+
+  it("suppresses native loop for the end-of-video timer so `ended` can fire", () => {
+    expect(nativeLoopEnabled(true, "end")).toBe(false);
+    expect(nativeLoopEnabled(false, "end")).toBe(false);
   });
 });
 

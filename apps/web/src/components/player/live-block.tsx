@@ -5,7 +5,10 @@ import { useNativeAdapter } from "@/components/player/player-adapters";
 import { usePlayerCaptions } from "@/components/player/player-captions";
 import { PlayerChrome } from "@/components/player/player-chrome";
 import { useReportVideoIntrinsics } from "@/components/player/player-media-hooks";
-import { useLoopMode } from "@/components/player/player-settings-store";
+import {
+  useLoopMode,
+  useSleepTimer,
+} from "@/components/player/player-settings-store";
 import type { HlsBlockProps } from "@/components/player/player-types";
 import { useHlsVodPlayback } from "@/hooks/use-hls-vod-playback";
 import { useLiveIdleStop } from "@/hooks/use-live-idle-stop";
@@ -13,6 +16,7 @@ import {
   readPlayerMediaPrefs,
   writePlayerVolumeOnly,
 } from "@/lib/player-media-prefs";
+import { nativeLoopEnabled } from "@/lib/player-settings";
 import { cn } from "@/lib/utils";
 
 /**
@@ -71,6 +75,7 @@ export function LiveBlock({
 }: HlsBlockProps) {
   const shellRef = useRef<HTMLDivElement>(null);
   const loopOn = useLoopMode((s) => s.on);
+  const sleepTimerKind = useSleepTimer((s) => s.timer.kind);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [volume, setVolume] = useState(() => readPlayerMediaPrefs().volume);
@@ -174,7 +179,7 @@ export function LiveBlock({
         poster={poster}
         playsInline
         x-webkit-airplay="allow"
-        loop={loopOn}
+        loop={nativeLoopEnabled(loopOn, sleepTimerKind)}
         preload="auto"
         crossOrigin="anonymous"
         onEnded={onEnded}

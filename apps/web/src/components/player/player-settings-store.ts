@@ -52,10 +52,18 @@ type LoopStore = {
 };
 
 /** Loop is per-video (YouTube's context-menu checkbox), not persisted. */
-export const useLoopMode = create<LoopStore>((set) => ({
+export const useLoopMode = create<LoopStore>((set, get) => ({
   on: false,
-  setOn: (on) => set({ on }),
-  toggle: () => set((s) => ({ on: !s.on })),
+  setOn: (on) => {
+    // Native looping suppresses the `ended` event the end-of-video timer
+    // relies on, so enabling Loop cancels that timer. A minutes timer is
+    // independent and stays armed.
+    if (on && useSleepTimer.getState().timer.kind === "end") {
+      useSleepTimer.getState().setOff();
+    }
+    set({ on });
+  },
+  toggle: () => get().setOn(!get().on),
   reset: () => set({ on: false }),
 }));
 
@@ -77,7 +85,12 @@ export const useSleepTimer = create<SleepTimerStore>((set) => ({
         endsAt: Date.now() + minutes * 60_000,
       },
     }),
-  setEndOfVideo: () => set({ timer: { kind: "end" } }),
+  setEndOfVideo: () => {
+    // Arming "End of video" turns Loop off so the menu and the player agree
+    // (and `ended` can fire at the end of the video).
+    useLoopMode.getState().reset();
+    set({ timer: { kind: "end" } });
+  },
 }));
 
 type CaptionStyleStore = {

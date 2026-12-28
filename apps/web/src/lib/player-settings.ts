@@ -395,6 +395,18 @@ export function sleepTimerMenuValue(
   return `${remainingMin} min`;
 }
 
+/**
+ * Whether the `<video>` element may use native `loop`. Native looping
+ * suppresses the `ended` event that "End of video" relies on, so the sleep
+ * timer wins over Loop (minutes timers and Loop can coexist).
+ */
+export function nativeLoopEnabled(
+  loopOn: boolean,
+  timerKind: SleepTimerValue["kind"],
+): boolean {
+  return loopOn && timerKind !== "end";
+}
+
 /* ------------------------------- Quality lock ----------------------------- */
 
 /** Native-HLS / no-level-API quality picker, in YouTube's descending order. */
