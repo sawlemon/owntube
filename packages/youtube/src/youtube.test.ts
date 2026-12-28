@@ -1,9 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { Player } from "youtubei.js";
 import type { Egress } from "./egress.ts";
+import { metricsSnapshot, resetMetrics } from "./metrics.ts";
 import type { PoTokenProvider } from "./potoken.ts";
 import { SessionPool } from "./session.ts";
 import { YouTube, type YouTubeOptions } from "./youtube.ts";
+
+interface HttpReply {
+  __http: { status: number; headers?: Record<string, string> };
+  body?: unknown;
+}
+
+function isHttpReply(value: unknown): value is HttpReply {
+  return typeof value === "object" && value !== null && "__http" in value;
+}
 
 /** A YouTube whose /player answers per client, from a table. */
 function youtube(
@@ -23,6 +33,11 @@ function youtube(
     poTokens[client] = body.serviceIntegrityDimensions?.poToken;
     const configured = answers[client];
     const answer = Array.isArray(configured) ? configured.shift() : configured;
+    if (isHttpReply(answer))
+      return new Response(JSON.stringify(answer.body ?? {}), {
+        status: answer.__http.status,
+        headers: answer.__http.headers,
+      });
     return new Response(
       JSON.stringify(answer ?? { playabilityStatus: { status: "ERROR" } }),
     );
@@ -34,7 +49,8 @@ function youtube(
     loadPlayer: async () => new Player("p", 1),
   });
   return {
-    yt: new YouTube(pool, { paceMs: 0, validateIdentity: false, ...options }),
+    // validateIdentity defaults to false (see YouTubeOptions).
+    yt: new YouTube(pool, { paceMs: 0, ...options }),
     asked,
     poTokens,
     visitors: () => visitor,
@@ -141,7 +157,7 @@ describe("YouTube.playable", () => {
     expect(result.unplayable?.kind).toBe("bot-check");
   });
 
-  it("retries a session refusal once with a fresh identity", async () => {
+  it("does not retry an explicit bot check on another identity", async () => {
     const { yt, asked, visitors } = youtube({
       VISIONOS: [
         {
@@ -156,24 +172,18 @@ describe("YouTube.playable", () => {
 
     const result = await yt.playable("xxxxxxxxxxx");
 
-    expect(result.unplayable).toBeNull();
-    expect(asked).toEqual(["VISIONOS", "VISIONOS"]);
-    expect(visitors()).toBe(2);
+    expect(result.unplayable?.kind).toBe("bot-check");
+    expect(asked).toEqual(["VISIONOS"]);
+    expect(visitors()).toBe(1);
   });
 
-  it("draws fresh identities until one plays, then returns the refusal", async () => {
+  it("does not retry a login-required refusal on another identity", async () => {
     const { yt, asked, visitors } = youtube({
       VISIONOS: [
         {
           playabilityStatus: {
             status: "LOGIN_REQUIRED",
-            reason: "Sign in to confirm you're not a bot",
-          },
-        },
-        {
-          playabilityStatus: {
-            status: "LOGIN_REQUIRED",
-            reason: "Sign in to confirm you're not a bot",
+            reason: "Sign in to continue",
           },
         },
         ok,
@@ -182,12 +192,12 @@ describe("YouTube.playable", () => {
 
     const result = await yt.playable("xxxxxxxxxxx");
 
-    expect(result.unplayable).toBeNull();
-    expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
-    expect(visitors()).toBe(3);
+    expect(result.unplayable?.kind).toBe("login-required");
+    expect(asked).toEqual(["VISIONOS"]);
+    expect(visitors()).toBe(1);
   });
 
-  it("validates a new identity before asking, discarding held ones", async () => {
+  it("validates at most one identity before asking", async () => {
     const held = {
       playabilityStatus: {
         status: "LOGIN_REQUIRED",
@@ -201,18 +211,18 @@ describe("YouTube.playable", () => {
 
     const result = await yt.playable("valid111111");
 
-    // Validation on VD1 (held, discarded), validation on VD2, then the ask.
+    // Validation on VD1 (held, discarded), then the ask on VD2: no third probe.
     expect(result.unplayable).toBeNull();
-    expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
+    expect(asked).toEqual(["VISIONOS", "VISIONOS"]);
     expect(visitors()).toBe(2);
 
     // The validated identity is reused: the next ask validates nothing.
     await yt.playable("valid222222");
-    expect(asked).toHaveLength(4);
+    expect(asked).toHaveLength(3);
     expect(visitors()).toBe(2);
   });
 
-  it("returns a continuing session refusal after three identities", async () => {
+  it("returns a bot check after one ask", async () => {
     const { yt, asked, visitors } = youtube({
       VISIONOS: {
         playabilityStatus: {
@@ -225,8 +235,8 @@ describe("YouTube.playable", () => {
     expect((await yt.playable("xxxxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toEqual(["VISIONOS", "VISIONOS", "VISIONOS"]);
-    expect(visitors()).toBe(3);
+    expect(asked).toEqual(["VISIONOS"]);
+    expect(visitors()).toBe(1);
   });
 
   it("sends WEB a visitor-bound PO token for the player request", async () => {
@@ -261,6 +271,7 @@ describe("YouTube.playable", () => {
   });
 
   it("still asks WEB, without a token, when minting fails", async () => {
+    resetMetrics();
     const lines: string[] = [];
     const { yt, asked, poTokens } = youtube(
       {
@@ -289,6 +300,7 @@ describe("YouTube.playable", () => {
     expect(asked).toEqual(["VISIONOS", "WEB"]);
     expect(poTokens.WEB).toBeUndefined();
     expect(lines).toEqual(["po token for ElMphbjQTf0 failed: no browser"]);
+    expect(metricsSnapshot().poTokenFailures).toBe(1);
   });
 });
 
@@ -385,15 +397,15 @@ describe("YouTube.playable sharing", () => {
   it("keeps a bot-check answer for 60 s instead of re-asking at once", async () => {
     let now = 0;
     const { yt, asked } = youtube({ VISIONOS: botCheck }, { now: () => now });
-    // One ask, drawing three identities before it counts.
+    // One ask: an explicit bot check is not retried on fresh identities.
     await yt.playable("botcheck111");
-    expect(asked).toHaveLength(3);
+    expect(asked).toHaveLength(1);
     now = 30_000;
     await yt.playable("botcheck111");
-    expect(asked).toHaveLength(3);
+    expect(asked).toHaveLength(1);
     now = 70_000;
     await yt.playable("botcheck111");
-    expect(asked).toHaveLength(6);
+    expect(asked).toHaveLength(2);
   });
 
   it("spaces upstream player asks by paceMs", async () => {
@@ -443,22 +455,22 @@ describe("YouTube.playable sharing", () => {
       now: () => now,
       log: (line) => lines.push(line),
     });
-    // Each refusal draws three identities before it counts.
+    // Each refusal is one ask now (no automatic identity retries).
     for (const id of ["v1xxxxxxxxx", "v2xxxxxxxxx", "v3xxxxxxxxx"])
       await yt.playable(id);
-    expect(asked).toHaveLength(9);
+    expect(asked).toHaveLength(3);
     // Then the wall pauses all asking.
     expect((await yt.playable("v4xxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toHaveLength(9);
+    expect(asked).toHaveLength(3);
     // After the pause one request pauses again, for twice as long.
     now = 121_000;
     await yt.playable("v5xxxxxxxxx");
-    expect(asked).toHaveLength(12);
+    expect(asked).toHaveLength(4);
     now = 121_000 + 239_000;
     await yt.playable("v6xxxxxxxxx");
-    expect(asked).toHaveLength(12);
+    expect(asked).toHaveLength(4);
     expect(lines.filter((l) => l.includes("not asking"))).toEqual([
       expect.stringContaining("not asking for 120 s"),
       expect.stringContaining("not asking for 240 s"),
@@ -472,7 +484,7 @@ describe("YouTube.playable sharing", () => {
     expect((await yt.playable("v9xxxxxxxxx")).unplayable?.kind).toBe(
       "bot-check",
     );
-    expect(asked).toHaveLength(19);
+    expect(asked).toHaveLength(7);
   });
 
   it("lets an interactive ask through a background wall", async () => {
@@ -481,13 +493,13 @@ describe("YouTube.playable sharing", () => {
     const { yt, asked } = youtube(answers, { now: () => now });
     for (const id of ["v1xxxxxxxxx", "v2xxxxxxxxx", "v3xxxxxxxxx"])
       await yt.playable(id);
-    expect(asked).toHaveLength(9);
+    expect(asked).toHaveLength(3);
     answers.VISIONOS = ok;
     const result = await yt.playable("viewer11111", {
       priority: "interactive",
     });
     expect(result.unplayable).toBeNull();
-    expect(asked).toHaveLength(10);
+    expect(asked).toHaveLength(4);
   });
 
   it("serializes concurrent asks so a burst cannot trip the wall at once", async () => {
@@ -499,9 +511,9 @@ describe("YouTube.playable sharing", () => {
       yt.playable("burst333333"),
       yt.playable("burst444444"),
     ]);
-    // Three asks (each drawing three identities) trip the wall; the
-    // fourth, queued behind them, gets the wall's answer without asking.
-    expect(asked).toHaveLength(9);
+    // Three asks trip the wall; the fourth, queued behind them, gets the
+    // wall's answer without asking.
+    expect(asked).toHaveLength(3);
     expect(results.every((r) => r.unplayable?.kind === "bot-check")).toBe(true);
   });
 
@@ -553,5 +565,153 @@ describe("YouTube.playable sharing", () => {
     });
     await yt.playable("mmmmmmmmmmm");
     expect(asked).toEqual(["VISIONOS"]);
+  });
+});
+
+describe("YouTube status and server-directed cooldown", () => {
+  const botCheck = {
+    playabilityStatus: {
+      status: "LOGIN_REQUIRED",
+      reason: "Sign in to confirm you're not a bot",
+    },
+  };
+
+  beforeEach(() => resetMetrics());
+
+  it("counts player calls by priority and the last successful play", async () => {
+    let now = 1_000;
+    const { yt } = youtube({ VISIONOS: ok }, { now: () => now });
+    await yt.playable("metric11111", { priority: "background" });
+    now = 5_000;
+    await yt.playable("metric22222", { priority: "interactive" });
+    const snap = metricsSnapshot(now);
+    expect(snap.playerCalls).toEqual({
+      total: 2,
+      interactive: 1,
+      background: 1,
+    });
+    expect(snap.validationDraws).toBe(0);
+    expect(snap.lastSuccessfulPlayAt).toBe(5_000);
+    expect(snap.refusals).toEqual({ total: 0, botChecks: 0 });
+  });
+
+  it("counts validation draws when validation is enabled", async () => {
+    const { yt, asked } = youtube(
+      { VISIONOS: [ok, ok, ok] },
+      { validateIdentity: true },
+    );
+    await yt.playable("valdraw1111");
+    expect(asked).toHaveLength(2);
+    const snap = metricsSnapshot();
+    expect(snap.validationDraws).toBe(1);
+    expect(snap.playerCalls.total).toBe(2);
+  });
+
+  it("counts refusals, bot checks and the wall window", async () => {
+    const now = 1_000;
+    const { yt } = youtube({ VISIONOS: botCheck }, { now: () => now });
+    for (const id of ["refuse11111", "refuse22222", "refuse33333"])
+      await yt.playable(id);
+    const snap = metricsSnapshot(now);
+    expect(snap.playerCalls).toEqual({
+      total: 3,
+      interactive: 0,
+      background: 3,
+    });
+    expect(snap.refusals).toEqual({ total: 3, botChecks: 3 });
+    expect(snap.wall).toEqual({ active: true, until: now + 120_000 });
+    expect(snap.serverCooldown).toEqual({ active: false, until: null });
+  });
+
+  it("opens a shared cooldown for HTTP 429 with Retry-After, blocking interactive too", async () => {
+    let now = 1_000;
+    const { yt, asked } = youtube(
+      {
+        VISIONOS: [
+          ok,
+          { __http: { status: 429, headers: { "retry-after": "120" } } },
+          ok,
+        ],
+      },
+      { now: () => now },
+    );
+    const cached = await yt.playable("cachedvideo1");
+    expect(asked).toHaveLength(1);
+    const hit = await yt.playable("ratelimited1", {
+      priority: "interactive",
+    });
+    expect(hit.unplayable?.kind).toBe("unplayable");
+    expect(hit.unplayable?.reason).toMatch(/429|rate limited/i);
+    expect(asked).toHaveLength(2);
+    expect(metricsSnapshot(now).serverCooldown).toEqual({
+      active: true,
+      until: 1_000 + 120_000,
+    });
+    // Cached reusable answers still serve.
+    expect(await yt.playable("cachedvideo1")).toBe(cached);
+    expect(asked).toHaveLength(2);
+    // Neither background nor interactive asks before the deadline.
+    now = 1_000 + 61_000;
+    expect(
+      (await yt.playable("blockedbg11", { priority: "background" })).unplayable,
+    ).not.toBeNull();
+    expect(
+      (await yt.playable("blockedint1", { priority: "interactive" }))
+        .unplayable,
+    ).not.toBeNull();
+    expect(asked).toHaveLength(2);
+    // Once the deadline passes, asks resume.
+    now = 1_000 + 120_001;
+    const after = await yt.playable("aftercooldown");
+    expect(after.unplayable).toBeNull();
+    expect(asked).toHaveLength(3);
+    expect(metricsSnapshot(now).serverCooldown.active).toBe(false);
+  });
+
+  it("uses a default cooldown for HTTP 429 without Retry-After", async () => {
+    let now = 0;
+    const { yt, asked } = youtube(
+      { VISIONOS: [{ __http: { status: 429 } }, ok] },
+      { now: () => now },
+    );
+    expect((await yt.playable("default429x")).unplayable?.kind).toBe(
+      "unplayable",
+    );
+    expect(asked).toHaveLength(1);
+    expect(metricsSnapshot(now).serverCooldown.until).toBe(60_000);
+    now = 59_999;
+    expect(
+      (await yt.playable("stillheld11", { priority: "interactive" }))
+        .unplayable,
+    ).not.toBeNull();
+    expect(asked).toHaveLength(1);
+    now = 60_000;
+    expect((await yt.playable("afterdefaul")).unplayable).toBeNull();
+    expect(asked).toHaveLength(2);
+  });
+
+  it("honours Retry-After on another HTTP error too", async () => {
+    let now = 0;
+    const { yt, asked } = youtube(
+      {
+        VISIONOS: [
+          { __http: { status: 503, headers: { "retry-after": "30" } } },
+          ok,
+        ],
+      },
+      { now: () => now },
+    );
+    const hit = await yt.playable("other503xxx", { priority: "interactive" });
+    expect(hit.unplayable?.reason).toMatch(/503|retry-after/i);
+    expect(asked).toHaveLength(1);
+    now = 29_999;
+    expect(
+      (await yt.playable("held503xxxx", { priority: "interactive" }))
+        .unplayable,
+    ).not.toBeNull();
+    expect(asked).toHaveLength(1);
+    now = 30_000;
+    expect((await yt.playable("after503xxx")).unplayable).toBeNull();
+    expect(asked).toHaveLength(2);
   });
 });

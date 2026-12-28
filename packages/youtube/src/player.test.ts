@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { VISIONOS, WEB } from "./clients.ts";
-import { requestPlayer } from "./player.ts";
+import { PlayerHttpError, parseRetryAfterMs, requestPlayer } from "./player.ts";
 
 function stubFetch(response: unknown) {
   const calls: Request[] = [];
@@ -109,5 +109,53 @@ describe("requestPlayer", () => {
     );
     expect(result.unplayable?.kind).toBe("age-restricted");
     expect(result.formats).toEqual([]);
+  });
+
+  it("keeps HTTP status and Retry-After seconds on non-2xx /player", async () => {
+    const fetch: typeof globalThis.fetch = async () =>
+      new Response("rate limited", {
+        status: 429,
+        headers: { "retry-after": "120" },
+      });
+    let thrown: unknown;
+    try {
+      await requestPlayer(
+        { videoId: "aqz-KE-bpKQ", identity: VISIONOS, visitorData: "VD" },
+        fetch,
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(PlayerHttpError);
+    expect(thrown).toMatchObject({
+      name: "PlayerHttpError",
+      status: 429,
+      retryAfterMs: 120_000,
+    });
+  });
+
+  it("keeps an HTTP-date Retry-After and an absent one as undefined", async () => {
+    const at = Date.parse("Wed, 21 Oct 2026 07:28:00 GMT");
+    expect(
+      parseRetryAfterMs("Wed, 21 Oct 2026 07:28:00 GMT", at - 12_000),
+    ).toBe(12_000);
+    expect(parseRetryAfterMs("5", 0)).toBe(5_000);
+    expect(parseRetryAfterMs("not a date", 0)).toBeUndefined();
+    expect(parseRetryAfterMs(null, 0)).toBeUndefined();
+
+    const fetch: typeof globalThis.fetch = async () =>
+      new Response("upstream down", { status: 503 });
+    let thrown: unknown;
+    try {
+      await requestPlayer(
+        { videoId: "aqz-KE-bpKQ", identity: VISIONOS, visitorData: "VD" },
+        fetch,
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(PlayerHttpError);
+    expect(thrown).toMatchObject({ status: 503 });
+    expect((thrown as PlayerHttpError).retryAfterMs).toBeUndefined();
   });
 });

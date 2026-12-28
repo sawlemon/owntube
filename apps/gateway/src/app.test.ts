@@ -1,4 +1,5 @@
 import { Catalog } from "@owntube/youtube/catalog";
+import { resetMetrics } from "@owntube/youtube/metrics";
 import { SessionPool } from "@owntube/youtube/session";
 import { YouTube } from "@owntube/youtube/youtube";
 import { describe, expect, it } from "vitest";
@@ -33,6 +34,23 @@ describe("gateway app", () => {
     const res = await app.request("/healthz");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it("serves read-only status counters without secrets", async () => {
+    resetMetrics();
+    const res = await app.request("/statusz");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      playerCalls: { total: 0, interactive: 0, background: 0 },
+      validationDraws: 0,
+      refusals: { total: 0, botChecks: 0 },
+      wall: { active: false, until: null },
+      serverCooldown: { active: false, until: null },
+      gatewayRefusalCooldown: { active: false, until: null },
+      poTokenFailures: 0,
+      generateItAsks: 0,
+      lastSuccessfulPlayAt: null,
+    });
   });
 
   it("returns 404 for unknown paths", async () => {
