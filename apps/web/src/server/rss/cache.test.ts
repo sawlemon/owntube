@@ -118,6 +118,37 @@ describe("rss cache", () => {
     sqlite.close();
   });
 
+  it("backs off after a 503 so the feed endpoint is not hammered", async () => {
+    const { db, sqlite } = createTestDb();
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    await refreshChannelRss(db, CHANNEL);
+    clearRssInFlight();
+    const fetchFn = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", fetchFn);
+    const first = await refreshChannelRss(db, CHANNEL);
+    expect(first[0]?.videoId).toBe("vid00000001");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const second = await refreshChannelRss(db, CHANNEL);
+    expect(second[0]?.videoId).toBe("vid00000001");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    sqlite.close();
+  });
+
+  it("keeps the cached long-form window when RSS backs off on a 503", async () => {
+    const { db, sqlite } = createTestDb();
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    const first = await refreshLongFormWindow(db, CHANNEL);
+    expect(first?.ids.has("vid00000001")).toBe(true);
+    clearRssInFlight();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+    const second = await refreshLongFormWindow(db, CHANNEL);
+    expect(second?.ids.has("vid00000001")).toBe(true);
+    sqlite.close();
+  });
+
   it("caches a 404 (deleted channel) for hours instead of refetching each read", async () => {
     const { db, sqlite } = createTestDb();
     stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);

@@ -6,6 +6,11 @@ import {
   type LongFormWindow,
 } from "@/lib/long-form-uploads";
 import {
+  fetchYouTubeRss,
+  resetRssBackoff,
+  rssBackoffActive,
+} from "@/lib/rss-fetch";
+import {
   nowUnix,
   readFreshCacheRow,
   readLatestCacheRow,
@@ -186,10 +191,8 @@ async function fetchChannelRssLive(
   try {
     const url = new URL("https://www.youtube.com/feeds/videos.xml");
     url.searchParams.set("channel_id", channelId);
-    const resp = await fetch(url.toString(), {
-      signal: AbortSignal.timeout(8000),
-      cache: "no-store",
-    });
+    const resp = await fetchYouTubeRss(url.toString());
+    if (!resp) return null;
     if (resp.status === 404) return "gone";
     if (!resp.ok) return null;
     const xml = await resp.text();
@@ -241,6 +244,7 @@ const inFlightLongForm = new Map<string, Promise<LongFormWindow | null>>();
 export function clearRssInFlight(): void {
   inFlightRss.clear();
   inFlightLongForm.clear();
+  resetRssBackoff();
 }
 
 /**
@@ -352,6 +356,10 @@ export async function refreshChannelRss(
   const inFlight = inFlightRss.get(key);
   if (inFlight) return inFlight;
   const task = (async () => {
+    const row = readLatestCacheRow(db, key);
+    const stale = (row && parseRssRow(row.payloadJson)) ?? [];
+    if (rssBackoffActive())
+      return mergeWebSubPushes(db, channelId, stale, false);
     const live = await fetchChannelRssLive(channelId);
     if (Array.isArray(live)) {
       const entries = mergeWebSubPushes(db, channelId, live, true);
@@ -360,8 +368,6 @@ export async function refreshChannelRss(
       });
       return entries;
     }
-    const row = readLatestCacheRow(db, key);
-    const stale = (row && parseRssRow(row.payloadJson)) ?? [];
     if (live === "gone") {
       // Keep what we had, but count the row fresh for RSS_GONE_FRESH_SEC.
       logger.info("rss_cache.channel_gone", { channelId });
@@ -371,6 +377,8 @@ export async function refreshChannelRss(
       });
       return entries;
     }
+    if (rssBackoffActive())
+      return mergeWebSubPushes(db, channelId, stale, false);
     logger.warn("rss_cache.refresh_failed", { channelId });
     const entries = mergeWebSubPushes(db, channelId, stale, false);
     // Keep the stale row's age (so it still revalidates) unless a push changed it.
@@ -448,7 +456,13 @@ export async function refreshLongFormWindow(
   const inFlight = inFlightLongForm.get(key);
   if (inFlight) return inFlight;
   const task = (async () => {
+    const previousRow = readLatestCacheRow(db, key);
+    const previous = previousRow
+      ? parseLongFormRow(previousRow.payloadJson)
+      : null;
+    if (rssBackoffActive()) return previous;
     const live = await fetchLongFormWindowLive(channelId);
+    if (live === null && rssBackoffActive()) return previous;
     writeCache(
       db,
       key,
