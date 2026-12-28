@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 import { enforcedCsp, reportOnlyCsp } from "./src/lib/content-security-policy";
 
 const nextConfig: NextConfig = {
+  // Emit a self-contained `.next/standalone` server (with only traced runtime
+  // dependencies) so the production image does not ship the full dev tree.
+  output: "standalone",
   serverExternalPackages: ["better-sqlite3"],
   // Workspace packages ship TypeScript source (no build step).
   transpilePackages: ["@owntube/contracts"],
