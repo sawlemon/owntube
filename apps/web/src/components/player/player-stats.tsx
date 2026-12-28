@@ -282,7 +282,7 @@ export function StatsForNerdsOverlay({
   return (
     <div
       // Clicks pass through to the player (play/pause) except on the close button.
-      className="absolute left-3 top-3 z-40 max-h-[calc(100%-1.25rem)] max-w-[min(32rem,calc(100%-1.5rem))] overflow-y-auto rounded-[4px] bg-[rgba(28,28,28,0.8)] px-3 pb-2 pt-1.5 text-[11px] leading-[1.4] text-white shadow-lg"
+      className="ot-hide-scrollbar absolute left-3 top-3 z-40 w-[min(32rem,calc(100%-1.5rem))] max-h-[calc(100%-1.25rem)] overflow-x-hidden overflow-y-auto rounded-[4px] bg-[rgba(28,28,28,0.8)] px-3 pb-2 pt-1.5 text-[11px] leading-[1.4] text-white shadow-lg"
     >
       <button
         type="button"
@@ -295,14 +295,14 @@ export function StatsForNerdsOverlay({
       >
         [X]
       </button>
-      <table className="border-separate border-spacing-x-0">
+      <table className="w-full table-fixed">
         <tbody>
           {rows.map(([label, value]) => (
             <tr key={label}>
-              <td className="whitespace-nowrap pr-2 text-right align-top text-white/75">
+              <td className="w-[5.5rem] whitespace-nowrap pr-2 text-right align-top text-white/75">
                 {label}
               </td>
-              <td className="align-top break-words">{value}</td>
+              <td className="min-w-0 wrap-anywhere align-top">{value}</td>
             </tr>
           ))}
         </tbody>

@@ -521,7 +521,7 @@ export function PlayerSettingsSheet({
       title="Settings"
       container={container}
       panelClassName="mb-2 w-[calc(100%-1rem)] max-w-[400px] self-center rounded-xl border-0 bg-[#212121] text-[#f1f1f1] shadow-2xl"
-      contentClassName="pb-2 text-[16px]"
+      contentClassName="ot-hide-scrollbar pb-2 text-[16px]"
     >
       {open ? (
         <SettingsPanel
@@ -1100,7 +1100,7 @@ function SettingsPanel({
         ) : null}
         <div
           ref={scrollRef}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          className="ot-hide-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain"
         >
           {view.kind === "root" ? desktopRoot : null}
           {view.kind === "quality" ? qualityRows : null}
