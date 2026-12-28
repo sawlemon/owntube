@@ -1,3 +1,4 @@
+import { fetchYouTubeRss } from "@/lib/rss-fetch";
 import { isStrictShortVideo } from "@/lib/short-video";
 import type { UnifiedVideo } from "@/server/catalog/types";
 
@@ -33,11 +34,8 @@ export async function fetchLongFormWindowLive(
   try {
     const url = new URL("https://www.youtube.com/feeds/videos.xml");
     url.searchParams.set("playlist_id", playlistId);
-    const resp = await fetch(url.toString(), {
-      signal: AbortSignal.timeout(8000),
-      cache: "no-store",
-    });
-    if (!resp.ok) return null;
+    const resp = await fetchYouTubeRss(url.toString());
+    if (!resp?.ok) return null;
     const xml = await resp.text();
     const ids = new Set<string>();
     let oldestPublishedAt: number | null = null;

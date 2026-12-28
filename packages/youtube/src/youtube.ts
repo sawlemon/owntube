@@ -236,8 +236,12 @@ export class YouTube {
         return kept.settled;
       this.#lastFreshAt.set(videoId, this.#now());
     }
+    // A wall stops background asks (list metadata, previews, fresh URL
+    // renewals). A viewer who clicked a video is interactive: still try, or
+    // a wall raised by background traffic locks the viewer out of playback.
     const wall = this.#wall;
-    if (wall.answer && this.#now() < wall.until) return wall.answer;
+    if (priority !== "interactive" && wall.answer && this.#now() < wall.until)
+      return wall.answer;
     // New asks run one at a time. Concurrent callers for different videos
     // (shelf hover previews, rapid clicks, refreshes) otherwise land on
     // YouTube together, trip the wall in one burst, and each also spends
@@ -249,7 +253,11 @@ export class YouTube {
     let fromWall = false;
     const run = async (): Promise<Playable> => {
       const current = this.#wall;
-      if (current.answer && this.#now() < current.until) {
+      if (
+        priority !== "interactive" &&
+        current.answer &&
+        this.#now() < current.until
+      ) {
         fromWall = true;
         return current.answer;
       }
