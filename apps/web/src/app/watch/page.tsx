@@ -91,7 +91,9 @@ export async function generateMetadata({
   if (!videoId) return { title: "Video" };
   const input = videoDetailInputSchema.parse({ videoId });
   try {
-    const detail = await fetchVideoDetail(input);
+    // The page's own detail read is the interactive one; the metadata title is
+    // auxiliary, so it must not queue ahead of a viewer's player ask.
+    const detail = await fetchVideoDetail(input, { priority: "background" });
     return { title: detail.title };
   } catch (error) {
     if (error instanceof UpstreamLiveUpcomingError) {

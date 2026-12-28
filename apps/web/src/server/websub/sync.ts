@@ -1,4 +1,5 @@
 import { and, inArray, lte, sql } from "drizzle-orm";
+import { envFlag } from "@/lib/env-flag";
 import { nowUnix } from "@/server/cache/video-cache";
 import { refreshChannelsLatestVideoAt } from "@/server/channel-meta/recency";
 import type { AppDb } from "@/server/db/client";
@@ -278,7 +279,11 @@ export async function syncWebSub(
   }
 
   // After the RSS refresh: the uploads are already listed while this runs.
-  const warmed = await warmUploads(db, [...uploads].slice(0, MAX_WARM_PER_RUN));
+  // `OWNTUBE_WARM_VIDEOS=false` turns off every proactive detail warm, pushes
+  // included; the uploads still open normally on demand.
+  const warmed = envFlag("OWNTUBE_WARM_VIDEOS", true)
+    ? await warmUploads(db, [...uploads].slice(0, MAX_WARM_PER_RUN))
+    : 0;
 
   if (events > 0 || recheck.length > 0) {
     options.onLog?.(

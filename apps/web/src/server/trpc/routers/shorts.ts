@@ -5,7 +5,6 @@ import { ensureAnonViewerId } from "@/server/anon-viewer";
 import { shortsFeedInputSchema } from "@/server/catalog/types";
 import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
-import { clearRecommendationCachesForUser } from "@/server/recommendation/engine";
 import { fetchShortsFeedForViewer } from "@/server/recommendation/shorts-feed";
 import {
   recordAnonShortSeen,
@@ -36,8 +35,10 @@ export const shortsRouter = router({
     .input(markSeenInputSchema)
     .mutation(({ ctx, input }) => {
       if (ctx.userId != null) {
+        // Seen shorts are filtered downstream (the pool cache key deliberately
+        // excludes seen state), so a swipe must not clear/rebuild the shorts
+        // and home pools on every markSeen.
         recordShortSeen(ctx.db, ctx.userId, input.videoId, input.channelId);
-        clearRecommendationCachesForUser(ctx.userId);
         return { ok: true as const };
       }
       const anonId = ctx.anon ? ensureAnonViewerId(ctx.anon) : null;

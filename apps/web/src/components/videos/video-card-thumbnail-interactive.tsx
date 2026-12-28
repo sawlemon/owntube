@@ -150,11 +150,11 @@ export function VideoCardThumbnailInteractive({
     dwellOk &&
     videoId.length >= 11;
 
-  useEffect(() => {
-    if (!pointerInside || !dwellOk) return;
-    router.prefetch(href.split("?")[0] ?? href);
-  }, [pointerInside, dwellOk, router, href]);
-
+  // Deliberately no `router.prefetch` on hover: prefetching the watch route
+  // renders the full watch page (and its detail/player read) for a card the
+  // pointer merely crossed. The cache-only preview below is the only hover
+  // request.
+  //
   // A hover preview must never ask YouTube for a fresh player response:
   // sweeping a shelf used to burn a serialized player ask (and identity
   // draws) per card hovered, which is what tripped the bot-check wall

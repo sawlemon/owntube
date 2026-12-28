@@ -74,6 +74,26 @@ describe("createGatewayClient", () => {
     expect(error.message).toMatch(/YouTube said no/);
   });
 
+  it("sends video priority when set and omits it otherwise", async () => {
+    const { fetch, seen } = stub(() => ({
+      status: 404,
+      body: { error: "not cached" },
+    }));
+    const client = createGatewayClient({
+      baseUrl: "http://gw",
+      apiKey: "K",
+      fetch,
+    });
+    await client
+      .video("dQw4w9WgXcQ", { cache: "only", priority: "background" })
+      .catch(() => {});
+    await client.video("dQw4w9WgXcQ").catch(() => {});
+    expect(seen[0]?.url).toBe(
+      "http://gw/api/video/dQw4w9WgXcQ?cache=only&priority=background",
+    );
+    expect(seen[1]?.url).toBe("http://gw/api/video/dQw4w9WgXcQ");
+  });
+
   it("asks for cache-only answers and recognises a miss", async () => {
     const { fetch, seen } = stub(() => ({
       status: 404,

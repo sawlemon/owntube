@@ -74,7 +74,8 @@ const temporaryFailures = new Map<string, number>();
 export async function fillVideoTopics(
   db: AppDb,
   limit: number,
-  fetchTopics: FetchTopics = fetchVideoTopics,
+  fetchTopics: FetchTopics = (videoId) =>
+    fetchVideoTopics(videoId, { priority: "background" }),
   pauseMs = PAUSE_MS,
   failures: Map<string, number> = temporaryFailures,
 ): Promise<{

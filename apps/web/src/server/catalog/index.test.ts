@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CatalogNotCachedError,
   fetchChannelPage,
+  fetchRelatedVideos,
   fetchVideoDetail,
   fetchVideoSummaries,
   fetchVideoTopics,
@@ -186,6 +187,69 @@ describe("catalog", () => {
     await expect(fetchVideoTopics("KJwsFI1i8Eg")).rejects.toBeInstanceOf(
       UpstreamUnavailableError,
     );
+  });
+
+  it("sends detail priority and keeps cache-only with priority", async () => {
+    const detailBody = {
+      ...summary("dQw4w9WgXcQ"),
+      description: "",
+      keywords: [],
+      captions: [],
+      chapters: [],
+      related: [],
+      unplayable: null,
+    };
+    const asked = gateway(() => ({ body: detailBody }));
+    await fetchVideoDetail(
+      { videoId: "dQw4w9WgXcQ" },
+      { priority: "background" },
+    );
+    expect(asked[0]?.searchParams.get("priority")).toBe("background");
+    expect(asked[0]?.searchParams.get("cache")).toBeNull();
+
+    await fetchVideoDetail(
+      { videoId: "dQw4w9WgXcQ", cacheOnly: true },
+      { priority: "background" },
+    );
+    expect(asked[1]?.searchParams.get("cache")).toBe("only");
+    expect(asked[1]?.searchParams.get("priority")).toBe("background");
+  });
+
+  it("passes cache and priority through related-video reads", async () => {
+    const asked = gateway(() => ({
+      body: {
+        ...summary("seed0000001"),
+        description: "",
+        keywords: [],
+        captions: [],
+        chapters: [],
+        related: [],
+        unplayable: null,
+      },
+    }));
+    await fetchRelatedVideos(
+      { videoId: "seed0000001" },
+      5,
+      { cache: "only", priority: "background" },
+    );
+    expect(asked[0]?.searchParams.get("cache")).toBe("only");
+    expect(asked[0]?.searchParams.get("priority")).toBe("background");
+  });
+
+  it("sends background priority for topic lookups", async () => {
+    const asked = gateway(() => ({
+      body: {
+        ...summary("topic000001"),
+        description: "",
+        keywords: ["tag"],
+        captions: [],
+        chapters: [],
+        related: [],
+        unplayable: null,
+      },
+    }));
+    await fetchVideoTopics("topic000001", { priority: "background" });
+    expect(asked[0]?.searchParams.get("priority")).toBe("background");
   });
 
   it("resolves a handle to a channel id", async () => {

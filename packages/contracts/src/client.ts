@@ -89,8 +89,11 @@ export function createGatewayClient(options: GatewayClientOptions) {
 
   const id = encodeURIComponent;
   return {
-    video: (videoId: string, o: CacheOption = {}) =>
-      get(`/api/video/${id(videoId)}`, videoDetailSchema, { cache: o.cache }),
+    video: (videoId: string, o: VideoOption = {}) =>
+      get(`/api/video/${id(videoId)}`, videoDetailSchema, {
+        cache: o.cache,
+        priority: o.priority,
+      }),
     /** List-row summaries for these ids (at most 100); ids YouTube will not describe are absent. */
     videos: async (videoIds: readonly string[], o: CacheOption = {}) =>
       (
@@ -201,6 +204,14 @@ export function createGatewayClient(options: GatewayClientOptions) {
  * fresh entry.
  */
 export type CacheOption = { cache?: "only" | "refresh" };
+
+/**
+ * `interactive`: the viewer is opening this video, so the gateway lets the ask
+ * jump ahead of background work; `background`: a warm/prefetch/fan-out read.
+ */
+export type PriorityOption = { priority?: "interactive" | "background" };
+
+export type VideoOption = CacheOption & PriorityOption;
 
 /** The gateway had nothing cached for a `cache: "only"` request. */
 export function isNotCached(error: unknown): boolean {

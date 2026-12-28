@@ -1,4 +1,8 @@
-import { GatewayError, isNotCached } from "@owntube/contracts/client";
+import {
+  GatewayError,
+  isNotCached,
+  type VideoOption,
+} from "@owntube/contracts/client";
 import type { VideoDetail as GatewayVideoDetail } from "@owntube/contracts/model";
 import type {
   ChannelPageInput,
@@ -42,6 +46,9 @@ export class CatalogNotCachedError extends Error {
 }
 
 export type CacheMode = { cache?: "only" | "refresh" };
+
+/** Cache + scheduling priority for a single video page read. */
+export type VideoReadOptions = VideoOption;
 
 /** The gateway's failures as the web app's typed errors. */
 function rethrow(error: unknown): never {
@@ -120,10 +127,11 @@ export function isGoneVideoError(error: unknown): boolean {
  */
 export async function fetchVideoTopics(
   videoId: string,
+  opts: Pick<VideoReadOptions, "priority"> = {},
 ): Promise<{ tags: string[]; category?: string; gone?: boolean }> {
   let d: GatewayVideoDetail;
   try {
-    d = await gateway().video(videoId);
+    d = await gateway().video(videoId, { priority: opts.priority });
   } catch (error) {
     if (isGoneVideoError(error)) return { tags: [], gone: true };
     rethrow(error);
@@ -147,9 +155,11 @@ export async function fetchVideoTopics(
  */
 export async function fetchVideoDetail(
   input: { videoId: string; cacheOnly?: boolean },
-  opts: CacheMode = {},
+  opts: VideoReadOptions = {},
 ): Promise<VideoDetail> {
-  const effective: CacheMode = input.cacheOnly ? { cache: "only" } : opts;
+  const effective: VideoReadOptions = input.cacheOnly
+    ? { ...opts, cache: "only" }
+    : opts;
   const d = await call(() => gateway().video(input.videoId, effective));
   throwIfUnplayable(d);
   const signed = await signedVideoPage(d.videoId, {
@@ -177,8 +187,9 @@ export async function fetchVideoSummaries(
 export async function fetchRelatedVideos(
   input: { videoId: string },
   limit = 20,
+  opts: VideoReadOptions = {},
 ): Promise<RelatedVideosResult> {
-  const d = await call(() => gateway().video(input.videoId));
+  const d = await call(() => gateway().video(input.videoId, opts));
   return { videos: d.related.map(toUnifiedVideo).slice(0, limit) };
 }
 

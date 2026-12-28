@@ -24,7 +24,7 @@ export async function warmVideo(
 ): Promise<boolean> {
   let ok = false;
   try {
-    await fetchVideoDetail({ videoId });
+    await fetchVideoDetail({ videoId }, { priority: "background" });
     ok = true;
   } catch {
     /* age-restricted/unavailable: skip */

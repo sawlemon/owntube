@@ -67,6 +67,11 @@ describe("collectRelatedVideoCandidates", () => {
     });
 
     expect(fetchRelatedVideos).toHaveBeenCalledTimes(2);
+    expect(fetchRelatedVideos).toHaveBeenCalledWith(
+      { videoId: "seed1" },
+      5,
+      { cache: "only", priority: "background" },
+    );
     expect(tagged).toHaveLength(3);
     expect(tagged[0]?.source).toBe("related:seed1");
     expect(tagged.every((t) => t.source.startsWith("related:"))).toBe(true);

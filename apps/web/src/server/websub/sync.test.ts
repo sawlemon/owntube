@@ -83,7 +83,10 @@ describe("syncWebSub", () => {
     clearRecentPushes();
     vi.mocked(warmVideo).mockClear();
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   it("overlays a push the lagging RSS lacks, and resolves it once the feed catches up", async () => {
     const { db, sqlite } = seed();
@@ -141,6 +144,33 @@ describe("syncWebSub", () => {
     const again = await syncWebSub(db, { target: TARGET, secret: "s" });
     expect(again).toMatchObject({ enabled: true, events: 0, rechecked: 1 });
     expect(db.select().from(websubPushed).all()).toHaveLength(0);
+    sqlite.close();
+  });
+
+  it("skips pushed-video warming when OWNTUBE_WARM_VIDEOS is off", async () => {
+    vi.stubEnv("OWNTUBE_WARM_VIDEOS", "false");
+    const { db, sqlite } = seed();
+    const published = nowUnix() - 60;
+    stubFetch({
+      batches: [
+        [
+          {
+            id: 9,
+            channelId: CHANNEL,
+            videoId: "new00000009",
+            deleted: false,
+            title: "Fresh upload",
+            author: "Chan",
+            publishedAt: published,
+          },
+        ],
+      ],
+      rss: () => rssXml(["old00000001"], "2026-01-01T00:00:00Z"),
+    });
+
+    const result = await syncWebSub(db, { target: TARGET, secret: "s" });
+    expect(result).toMatchObject({ enabled: true, events: 1, warmed: 0 });
+    expect(warmVideo).not.toHaveBeenCalled();
     sqlite.close();
   });
 
