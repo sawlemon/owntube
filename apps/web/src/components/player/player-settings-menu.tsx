@@ -2,8 +2,10 @@
 
 import {
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -466,6 +468,10 @@ function SpeedPanel({
 
 /* ---------------------------- Desktop popover ----------------------------- */
 
+/** Focusable actions inside a settings panel, in DOM order. */
+const ACTIONABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
 export function SettingsMenu({
   onClose,
   ...props
@@ -478,17 +484,14 @@ export function SettingsMenu({
       if (target?.closest("[data-settings-toggle], [data-tap-surface]")) return;
       onClose();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      // Return focus to the gear button that opened the menu.
+      const trigger = document.querySelector<HTMLElement>(
+        "[data-settings-toggle]",
+      );
+      if (trigger?.isConnected) trigger.focus();
     };
   }, [onClose]);
   return (
@@ -517,13 +520,11 @@ export function PlayerSettingsSheet({
       panelClassName="mb-2 w-[calc(100%-1rem)] max-w-[400px] self-center rounded-xl border-0 bg-[#212121] text-[#f1f1f1] shadow-2xl"
       contentClassName="ot-hide-scrollbar pb-2 text-[16px]"
     >
-      {open ? (
-        <SettingsPanel
-          {...props}
-          variant="sheet"
-          onClose={() => onOpenChange(false)}
-        />
-      ) : null}
+      <SettingsPanel
+        {...props}
+        variant="sheet"
+        onClose={() => onOpenChange(false)}
+      />
     </Sheet>
   );
 }
@@ -559,6 +560,7 @@ function SettingsPanel({
   const statsToggle = useStatsForNerds((s) => s.toggle);
   const [now, setNow] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const isSheet = variant === "sheet";
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset the clock when the timer changes.
@@ -571,7 +573,7 @@ function SettingsPanel({
     return () => window.clearInterval(id);
   }, [sleepTimer.kind]);
 
-  // A closed menu (or a video swap) starts at the root panel.
+  // A closed menu/sheet (or a video swap) starts at the root panel.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on open.
   useEffect(() => {
     setView({ kind: "root" });
@@ -599,11 +601,32 @@ function SettingsPanel({
       ? qualityItemLabel(quality, quality.index)
       : "";
 
-  const goBack = () => {
+  const goBack = useCallback(() => {
     if (view.kind === "captionOption") setView({ kind: "captionsOptions" });
     else if (view.kind === "captionsOptions") setView({ kind: "captions" });
     else setView({ kind: "root" });
-  };
+  }, [view]);
+
+  // The popover owns Escape and keyboard focus; the sheet leaves Escape and
+  // focus trapping to Base UI Drawer.
+  useEffect(() => {
+    if (isSheet) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (view.kind !== "root") goBack();
+      else onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isSheet, view, goBack, onClose]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: focus the new panel on every view change.
+  useEffect(() => {
+    if (isSheet) return;
+    panelRef.current?.querySelector<HTMLElement>(ACTIONABLE_SELECTOR)?.focus();
+  }, [isSheet, view]);
 
   const openQuality = () => {
     if (qualityAvailable) setView({ kind: "quality" });
@@ -1035,12 +1058,45 @@ function SettingsPanel({
     );
   })();
 
+  const onDesktopKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const target = e.target;
+    // Range inputs (the speed slider) own arrow keys natively.
+    if (
+      target instanceof HTMLElement &&
+      (target.tagName === "INPUT" ||
+        target.getAttribute("role") === "slider" ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    const panel = panelRef.current;
+    if (!panel) return;
+    const items = Array.from(
+      panel.querySelectorAll<HTMLElement>(ACTIONABLE_SELECTOR),
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const delta = e.key === "ArrowDown" ? 1 : -1;
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    const next =
+      current === -1
+        ? delta === 1
+          ? 0
+          : items.length - 1
+        : (current + delta + items.length) % items.length;
+    items[next]?.focus();
+  };
+
   if (!isSheet) {
     return (
       <div
+        ref={panelRef}
         role="menu"
         aria-label="Settings"
         tabIndex={-1}
+        onKeyDown={onDesktopKeyDown}
         onContextMenu={(e) => e.preventDefault()}
         className={cn(
           "absolute bottom-14 right-3 z-40 flex max-h-[calc(100%-4.5rem)] flex-col overflow-hidden rounded-xl bg-black/60 text-[#eee] shadow-xl",

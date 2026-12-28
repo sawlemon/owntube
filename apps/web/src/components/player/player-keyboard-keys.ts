@@ -3,6 +3,109 @@
  * Speed and frame steps follow TypeType's player (MIT, TypeType-Video/TypeType-Frontend).
  */
 
+/** Keys the watch page's player takes even while focus is elsewhere. */
+export const PAGE_KEYS = new Set([
+  " ",
+  "n",
+  "p",
+  "k",
+  "j",
+  "l",
+  "arrowleft",
+  "arrowright",
+  "m",
+  "f",
+  "c",
+  "t",
+  "i",
+  "<",
+  ">",
+  ",",
+  ".",
+]);
+
+const KEY_OWNING_ROLES =
+  /^(slider|spinbutton|listbox|option|menu|menuitem|menuitemcheckbox|menuitemradio|tab|tablist|radio|radiogroup|combobox|textbox|grid|tree|treeitem)$/;
+
+/** Structural subset of HTMLElement, so these decisions are pure and testable. */
+export type KeyElement = {
+  tagName: string;
+  isContentEditable?: boolean;
+  getAttribute: (name: string) => string | null;
+  closest?: (selector: string) => unknown;
+};
+
+/** Elements that use Space/arrows/letters themselves (typing, sliders, menus, tabs). */
+export function elementOwnsKeys(el: KeyElement): boolean {
+  if (
+    el.isContentEditable ||
+    ["INPUT", "TEXTAREA", "SELECT", "VIDEO", "AUDIO"].includes(el.tagName)
+  ) {
+    return true;
+  }
+  const role = el.getAttribute("role") ?? "";
+  if (KEY_OWNING_ROLES.test(role)) return true;
+  return Boolean(el.closest?.('[role="dialog"],[aria-modal="true"]'));
+}
+
+/**
+ * True while any player menu or modal sheet is open. Menus own all keys
+ * (including Escape, arrows and Space), so player shortcuts stand down.
+ */
+export function menusSuspendShortcuts(state: {
+  settingsOpen: boolean;
+  sheetOpen?: boolean;
+  contextMenuOpen?: boolean;
+}): boolean {
+  return Boolean(
+    state.settingsOpen || state.sheetOpen || state.contextMenuOpen,
+  );
+}
+
+/**
+ * Whether the player's global shortcut handler must leave a key alone.
+ * Open menus own every key; typing fields and sliders own theirs everywhere;
+ * outside the player only page keys apply, and only when no key-owning control
+ * has focus.
+ */
+export function shouldIgnorePlayerShortcut(gate: {
+  menusOpen: boolean;
+  target: KeyElement | null;
+  activeElement: KeyElement | null;
+  inPlayer: boolean;
+  globalShortcuts: boolean;
+  key: string;
+  code?: string;
+}): boolean {
+  if (gate.menusOpen) return true;
+  if (
+    gate.target &&
+    (gate.target.isContentEditable ||
+      ["INPUT", "TEXTAREA"].includes(gate.target.tagName))
+  ) {
+    return true;
+  }
+  if (gate.inPlayer) return false;
+  const key = gate.key.toLowerCase();
+  if (
+    !gate.globalShortcuts ||
+    !(PAGE_KEYS.has(key) || seekPercentFromCode(gate.code ?? "") !== null)
+  ) {
+    return true;
+  }
+  // Space on the page only when nothing is focused (on a button it presses
+  // the button); the rest unless a control owns the keys.
+  if (
+    key === " " &&
+    gate.activeElement &&
+    gate.activeElement.tagName !== "BODY"
+  ) {
+    return true;
+  }
+  if (gate.activeElement && elementOwnsKeys(gate.activeElement)) return true;
+  return false;
+}
+
 export const RATE_STEP = 0.25;
 export const MIN_KEYBOARD_RATE = 0.25;
 export const MAX_KEYBOARD_RATE = 4;
