@@ -54,6 +54,7 @@ const TAB_NAMES: Record<string, ChannelTab> = {
 /** A video's player response, as OwnTube's own client identity asks for it (production: `YouTube.player`). */
 export type PlayerSource = (
   videoId: string,
+  priority?: "interactive" | "background",
 ) => Promise<{ raw: RawPlayerResponse; unplayable: Unplayable | null }>;
 
 const OPTIONAL_VIDEO_PAGE_TIMEOUT_MS = 3_000;
@@ -91,10 +92,13 @@ export class Catalog {
     this.#player = options.player;
   }
 
-  async video(videoId: string): Promise<VideoDetail> {
+  async video(
+    videoId: string,
+    priority?: "interactive" | "background",
+  ): Promise<VideoDetail> {
     const yt = await this.#yt();
     const [player, next, web] = await Promise.all([
-      this.#player(videoId),
+      this.#player(videoId, priority),
       yt.actions.execute("/next", {
         videoId,
         racyCheckOk: true,

@@ -475,6 +475,21 @@ describe("YouTube.playable sharing", () => {
     expect(asked).toHaveLength(19);
   });
 
+  it("lets an interactive ask through a background wall", async () => {
+    const now = 0;
+    const answers: Record<string, unknown> = { VISIONOS: botCheck };
+    const { yt, asked } = youtube(answers, { now: () => now });
+    for (const id of ["v1xxxxxxxxx", "v2xxxxxxxxx", "v3xxxxxxxxx"])
+      await yt.playable(id);
+    expect(asked).toHaveLength(9);
+    answers.VISIONOS = ok;
+    const result = await yt.playable("viewer11111", {
+      priority: "interactive",
+    });
+    expect(result.unplayable).toBeNull();
+    expect(asked).toHaveLength(10);
+  });
+
   it("serializes concurrent asks so a burst cannot trip the wall at once", async () => {
     const now = 0;
     const { yt, asked } = youtube({ VISIONOS: botCheck }, { now: () => now });

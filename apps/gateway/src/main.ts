@@ -46,7 +46,8 @@ const youtube = new YouTube(
 const catalog = new Catalog({
   yt: () => youtube.innertube(),
   // Our own identities (VISIONOS, WEB for what it refuses); a bot check counts against the session.
-  player: (videoId) => youtube.playable(videoId),
+  player: (videoId, priority) =>
+    youtube.playable(videoId, priority ? { priority } : {}),
 });
 const music = new MusicCatalog({ yt: () => youtube.innertube() });
 const kids = new KidsCatalog({ yt: () => youtube.innertube() });

@@ -180,7 +180,11 @@ export function apiRoutes(
    * wall only deepens it. The player layer's wall/reuse gates bound what
    * the post-cooldown ask costs.
    */
-  const videoPage = (id: string, mode: CacheMode = "normal") => {
+  const videoPage = (
+    id: string,
+    mode: CacheMode = "normal",
+    priority?: "interactive" | "background",
+  ) => {
     if (mode === "normal" && inRefusalCooldown()) {
       const held = cache.peek<VideoDetail>(`video:${id}`, POLICY.video.stale);
       if (held) return Promise.resolve(held.value);
@@ -192,7 +196,7 @@ export function apiRoutes(
       POLICY.video.ttl,
       POLICY.video.stale,
       () =>
-        catalog.video(id).then((d) => {
+        catalog.video(id, priority).then((d) => {
           if (isTransientRefusal(d)) throw new TransientRefusal(d);
           return d;
         }),
@@ -268,7 +272,9 @@ export function apiRoutes(
     const asked = c.req.query("cache");
     const mode: CacheMode =
       asked === "only" || asked === "refresh" ? asked : "normal";
-    return answer(c, () => videoPage(id, mode));
+    // A video page is the viewer opening it: interactive, so a background
+    // wall does not lock them out.
+    return answer(c, () => videoPage(id, mode, "interactive"));
   });
 
   // Summaries for a list of ids (queue, history, saved, playlists). Any row
