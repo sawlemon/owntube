@@ -50,7 +50,6 @@ import {
   DEFAULT_QUALITY_LOCK,
   type QualityLock,
   readQualityLock,
-  writeQualityLock,
 } from "@/lib/quality-lock";
 import type { SponsorBlockPrefs } from "@/lib/sponsorblock-prefs";
 import { cn } from "@/lib/utils";
@@ -301,16 +300,11 @@ export function VideoPlayer({
   const dashQualityHeightCap = heightCapForDefaultQuality(
     resolvedDefaultQuality,
   );
-  const [resolvedQualityLock, setResolvedQualityLock] = useState<QualityLock>(
-    () =>
-      qualityLockProp ??
-      (typeof window === "undefined"
-        ? DEFAULT_QUALITY_LOCK
-        : readQualityLock()),
-  );
-  useEffect(() => {
-    if (qualityLockProp) setResolvedQualityLock(qualityLockProp);
-  }, [qualityLockProp]);
+  // Persistent account quality lock: only the starting baseline for the
+  // in-player picker, which keeps its picks in the current video session.
+  const baselineQualityLock: QualityLock =
+    qualityLockProp ??
+    (typeof window === "undefined" ? DEFAULT_QUALITY_LOCK : readQualityLock());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [failure, setFailure] = useState<{ src: string; at?: number } | null>(
     null,
@@ -359,17 +353,6 @@ export function VideoPlayer({
   // it off anywhere keeps it off everywhere. localStorage remains only as a
   // signed-out fallback.
   const updateSettingsMutation = trpc.settings.update.useMutation();
-  const changeQualityLock = useCallback(
-    (lock: QualityLock) => {
-      setResolvedQualityLock(lock);
-      writeQualityLock(lock);
-      updateSettingsMutation.mutate(
-        { qualityLock: lock },
-        { onError: () => {} }, // signed out: local mirror still applies
-      );
-    },
-    [updateSettingsMutation.mutate],
-  );
   useEffect(() => {
     if (typeof autoplayNextDefault === "boolean") {
       setAutoplayNext(autoplayNextDefault);
@@ -580,8 +563,7 @@ export function VideoPlayer({
             restoredMuted={restoredMuted}
             onVideoIntrinsics={onVideoIntrinsics}
             defaultQualityHeightCap={dashQualityHeightCap}
-            qualityLock={resolvedQualityLock}
-            onQualityLockChange={changeQualityLock}
+            qualityLock={baselineQualityLock}
             fullscreenAutoBestQuality={fullscreenAutoBestQuality}
             dash={effectivePayload.dash}
             dvr={effectivePayload.dvr === true}

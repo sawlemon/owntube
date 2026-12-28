@@ -15,6 +15,8 @@ export type QualityModel =
        * list (and anything keyed on it) stays stable while ABR switches.
        */
       autoPlaying?: string;
+      /** Actual playing resolution when it differs from the pinned row's label. */
+      actualPlaying?: string;
     }
   | { kind: "none" };
 
@@ -22,9 +24,16 @@ export type QualityModel =
 export function qualityItemLabel(quality: QualityModel, i: number): string {
   if (quality.kind !== "progressive") return "";
   const label = quality.items[i]?.label ?? "";
-  return i === 0 && quality.autoPlaying
-    ? `${label} (${quality.autoPlaying})`
-    : label;
+  if (i === 0 && quality.autoPlaying)
+    return `${label} (${quality.autoPlaying})`;
+  if (
+    i === quality.index &&
+    quality.actualPlaying &&
+    quality.actualPlaying !== label
+  ) {
+    return `${label} (${quality.actualPlaying})`;
+  }
+  return label;
 }
 
 /**
@@ -75,6 +84,39 @@ export function hlsQualityModel(hls: HlsQualityState): QualityModel {
       }
       const picked = hls.items[i - 1];
       if (picked) hls.setLevel(picked.level);
+    },
+  };
+}
+
+/**
+ * The quality menu for native HLS / browsers with no level API, built from the
+ * resolutions the master playlist offers (or Auto + the playing resolution when
+ * the playlist can't be read). Selection is session-only; `onChange` must not
+ * persist the account quality lock.
+ */
+export function nativeQualityModel({
+  options,
+  value,
+  playingLabel,
+  onChange,
+}: {
+  options: { value: string; label: string }[];
+  value: string;
+  playingLabel?: string | null;
+  onChange: (value: string) => void;
+}): QualityModel {
+  if (options.length < 2) return { kind: "none" };
+  const found = options.findIndex((o) => o.value === value);
+  const actual = playingLabel || undefined;
+  return {
+    kind: "progressive",
+    items: options,
+    index: found >= 0 ? found : 0,
+    autoPlaying: actual,
+    actualPlaying: actual,
+    setIndex: (i) => {
+      const picked = options[i];
+      if (picked) onChange(picked.value);
     },
   };
 }

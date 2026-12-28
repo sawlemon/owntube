@@ -14,6 +14,7 @@ import {
   type AudioModel,
   dashQualityModel,
   hlsQualityModel,
+  nativeQualityModel,
   type QualityModel,
 } from "@/components/player/player-quality";
 import {
@@ -31,7 +32,17 @@ import { useHlsVodPlayback } from "@/hooks/use-hls-vod-playback";
 import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
 import { dashCodecTargetHeight } from "@/lib/default-playback-quality";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
-import { nativeLoopEnabled } from "@/lib/player-settings";
+import { prefersNativeHls } from "@/lib/native-hls";
+import {
+  type HlsMasterVariant,
+  nativeLoopEnabled,
+  nativeQualityFromLock,
+  nativeQualityOptions,
+  nativeQualityParams,
+  parseHlsMasterVariants,
+  stripQualityParams,
+} from "@/lib/player-settings";
+import { qualityLabel } from "@/lib/quality-label";
 import {
   playbackQualityParams,
   type QualityLock,
@@ -99,8 +110,8 @@ export function HlsVodBlock({
   restoredMuted,
   onVideoIntrinsics,
   defaultQualityHeightCap = 1080,
+  /** Persistent account quality lock: baseline only for the in-player picker. */
   qualityLock = "off",
-  onQualityLockChange,
   fullscreenAutoBestQuality = false,
   dvr = false,
   dash,
@@ -142,9 +153,8 @@ export function HlsVodBlock({
   onVideoIntrinsics?: (width: number, height: number) => void;
   /** DASH ABR ceiling (both windowed and fullscreen) — null means uncapped. */
   defaultQualityHeightCap?: number | null;
-  /** Pin a resolution via manifest filtering (works on native HLS too). */
+  /** Persistent account quality lock; the in-player picker only starts from it. */
   qualityLock?: QualityLock;
-  onQualityLockChange?: (lock: QualityLock) => void;
   /** Jump to the best DASH quality on entering fullscreen, restore on exit. */
   fullscreenAutoBestQuality?: boolean;
   /** Post-live DVR: plays as HLS everywhere. */
@@ -161,6 +171,101 @@ export function HlsVodBlock({
     if (!onPlaybackError) return;
     window.setTimeout(() => onPlaybackError(), 0);
   }, [onPlaybackError]);
+
+  /**
+   * Plain `<video>` URL playback with no level API (iPhone/iPad native HLS, or
+   * a browser where hls.js cannot run). Probing up front keeps the first
+   * manifest URL consistent with the session picker; the HLS hook confirms it
+   * after mount.
+   */
+  const [noLevelHls, setNoLevelHls] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const probe = document.createElement("video");
+    return prefersNativeHls({
+      canPlayNativeHls:
+        probe.canPlayType("application/vnd.apple.mpegurl") !== "" ||
+        probe.canPlayType("application/x-mpegURL") !== "",
+      hasRealMediaSource: "MediaSource" in window,
+      iosLike: isIosLikeBrowser(),
+    });
+  });
+  const [masterVariants, setMasterVariants] = useState<HlsMasterVariant[]>([]);
+  const [playingVariant, setPlayingVariant] = useState<HlsMasterVariant | null>(
+    null,
+  );
+  const [sessionQualityOverride, setSessionQualityOverride] = useState<
+    string | null
+  >(null);
+  // A new video (or a new account lock) starts from the baseline again; an
+  // in-player pick lives only for this video and never writes settings/storage.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new video or account baseline.
+  useEffect(() => {
+    setSessionQualityOverride(null);
+  }, [reactKey, qualityLock]);
+
+  // The unfiltered signed master lists every variant this video offers (the
+  // playback URL itself may be filtered by `height`/`maxHeight`). Public media
+  // route, no auth or cookies needed.
+  useEffect(() => {
+    if (!noLevelHls || !src) return;
+    const controller = new AbortController();
+    setMasterVariants([]);
+    void fetch(stripQualityParams(src), {
+      credentials: "omit",
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((text) => {
+        if (!controller.signal.aborted) {
+          setMasterVariants(parseHlsMasterVariants(text));
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [noLevelHls, src]);
+
+  // Intrinsic decoded size: the real resolution playing now, used to label the
+  // root Quality row and to degrade gracefully when the master can't be read.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the <video> is keyed by reactKey.
+  useEffect(() => {
+    const v = videoRef.current;
+    setPlayingVariant(null);
+    if (!v) return;
+    const report = () => {
+      if (v.videoWidth > 0 && v.videoHeight > 0) {
+        setPlayingVariant({ width: v.videoWidth, height: v.videoHeight });
+      }
+    };
+    v.addEventListener("loadedmetadata", report);
+    v.addEventListener("resize", report);
+    report();
+    return () => {
+      v.removeEventListener("loadedmetadata", report);
+      v.removeEventListener("resize", report);
+    };
+  }, [videoRef, reactKey]);
+
+  const nativeOptions = useMemo(
+    () => nativeQualityOptions(masterVariants, playingVariant),
+    [masterVariants, playingVariant],
+  );
+  const sessionQuality =
+    sessionQualityOverride ?? nativeQualityFromLock(qualityLock, nativeOptions);
+  const pickSessionQuality = useCallback((value: string) => {
+    setSessionQualityOverride(value);
+  }, []);
+  const nativeModel = useMemo(
+    () =>
+      nativeQualityModel({
+        options: nativeOptions,
+        value: sessionQuality,
+        playingLabel: playingVariant
+          ? qualityLabel(playingVariant.width, playingVariant.height)
+          : null,
+        onChange: pickSessionQuality,
+      }),
+    [nativeOptions, sessionQuality, playingVariant, pickSessionQuality],
+  );
 
   // Play the DASH manifest where the browser can MSE-decode a better ladder
   // (VP9/AV1 → >1080p; HLS is AVC-only), else the HLS one. iOS keeps native
@@ -220,15 +325,18 @@ export function HlsVodBlock({
   ]);
   const decided = dashDecision?.key === reactKey;
   const dashSrc = decided ? dashDecision.src : null;
-  // HLS (both hls.js and iPhone/iPad native) reads the same manifest URL:
-  // a lock filters to one rung there; otherwise the default quality caps ABR.
+  // HLS (hls.js or native) reads the same manifest URL. Native/no-level-API
+  // playback uses the session-only pick; engines with a level API keep using
+  // the persistent account lock as before.
   const effectiveHlsSrc = useMemo(
     () =>
       withQueryParams(
         src,
-        playbackQualityParams(qualityLock, defaultQualityHeightCap),
+        noLevelHls
+          ? nativeQualityParams(sessionQuality, defaultQualityHeightCap)
+          : playbackQualityParams(qualityLock, defaultQualityHeightCap),
       ),
-    [src, qualityLock, defaultQualityHeightCap],
+    [src, noLevelHls, sessionQuality, qualityLock, defaultQualityHeightCap],
   );
   // Failures reach `emitPlaybackError` only through the playback hooks, never
   // from the <video>'s own error event: while dash.js owns the element its
@@ -332,15 +440,22 @@ export function HlsVodBlock({
     defaultQualityHeightCap,
     fullscreenAutoBestQuality,
   );
+  // hls.js reports native playback when it falls back to a plain URL (level API
+  // unavailable); follow that for the session picker and manifest params.
+  useEffect(() => {
+    if (!dashSrc && hlsAudio.native) setNoLevelHls(true);
+  }, [dashSrc, hlsAudio.native]);
+
   // DASH: dash.js's representations (see dashQualityModel). HLS on hls.js:
   // its AVC levels (to 1080p), so a stream that fell back from DASH can still
-  // be put back on a higher quality by hand. Native HLS has no level API.
+  // be put back on a higher quality by hand. Native HLS has no level API, so
+  // it uses the session-only picker built from the master's actual variants.
   const hlsQuality = hlsAudio.quality;
-  const qualityModel: QualityModel = useMemo(
-    () =>
-      dashSrc ? dashQualityModel(dashQuality) : hlsQualityModel(hlsQuality),
-    [dashSrc, dashQuality, hlsQuality],
-  );
+  const qualityModel: QualityModel = useMemo(() => {
+    if (dashSrc) return dashQualityModel(dashQuality);
+    if (hlsQuality.items.length >= 2) return hlsQualityModel(hlsQuality);
+    return noLevelHls ? nativeModel : { kind: "none" };
+  }, [dashSrc, dashQuality, hlsQuality, noLevelHls, nativeModel]);
 
   // Language picker rows come from whichever engine is active: dash.js's
   // manifest tracks on the DASH upgrade path, hls.js/native renditions
@@ -515,8 +630,6 @@ export function HlsVodBlock({
         quality={qualityModel}
         audio={audioModel}
         captions={captionModel}
-        qualityLock={qualityLock}
-        onQualityLockChange={onQualityLockChange}
         settingsOpen={settingsOpen}
         onSettingsOpenChange={onSettingsOpenChange}
         cinemaMode={cinemaMode}

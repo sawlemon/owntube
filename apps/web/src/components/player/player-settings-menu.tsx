@@ -53,8 +53,6 @@ import {
   MAX_PLAYBACK_RATE,
   MIN_PLAYBACK_RATE,
   MOBILE_SPEED_PRESETS,
-  NATIVE_QUALITY_OPTIONS,
-  nativeQualityMenuValue,
   normalizePlaybackRate,
   PLAYBACK_RATE_STEP,
   sleepTimerMenuValue,
@@ -63,7 +61,6 @@ import {
   speedDisplayValue,
   speedMenuValue,
 } from "@/lib/player-settings";
-import type { QualityLock } from "@/lib/quality-lock";
 import { cn } from "@/lib/utils";
 import { watchHref } from "@/lib/yt-routes";
 
@@ -73,9 +70,6 @@ export type PlayerSettingsProps = {
   captions: CaptionModel;
   rate: number;
   setRate: (r: number) => void;
-  /** Native HLS / no-level-API picker: pins a rung through the manifest. */
-  qualityLock?: QualityLock;
-  onQualityLockChange?: (lock: QualityLock) => void;
   durationSeconds?: number;
   currentTimeSeconds?: number;
   videoId: string;
@@ -542,8 +536,6 @@ function SettingsPanel({
   captions,
   rate,
   setRate,
-  qualityLock,
-  onQualityLockChange,
   durationSeconds,
   currentTimeSeconds,
   videoId,
@@ -590,9 +582,7 @@ function SettingsPanel({
     scrollRef.current?.scrollTo({ top: 0 });
   }, [view]);
 
-  const qualityAvailable =
-    quality.kind === "progressive" ||
-    (qualityLock !== undefined && onQualityLockChange !== undefined);
+  const qualityAvailable = quality.kind === "progressive";
   const captionsAvailable = captions.kind === "tracks";
   const audioAvailable = audio.kind === "tracks";
 
@@ -607,7 +597,7 @@ function SettingsPanel({
   const qualityValue =
     quality.kind === "progressive"
       ? qualityItemLabel(quality, quality.index)
-      : nativeQualityMenuValue(qualityLock ?? "off");
+      : "";
 
   const goBack = () => {
     if (view.kind === "captionOption") setView({ kind: "captionsOptions" });
@@ -812,7 +802,7 @@ function SettingsPanel({
             const selected = i === quality.index;
             return isSheet ? (
               <SheetRadioItem
-                key={`${quality.kind === "progressive" ? quality.items[i]?.label : ""}-${i}`}
+                key={`${quality.items[i]?.label}-${i}`}
                 label={label}
                 selected={selected}
                 onClick={() => {
@@ -822,7 +812,7 @@ function SettingsPanel({
               />
             ) : (
               <DesktopItem
-                key={`${quality.kind === "progressive" ? quality.items[i]?.label : ""}-${i}`}
+                key={`${quality.items[i]?.label}-${i}`}
                 radio
                 label={label}
                 selected={selected}
@@ -833,31 +823,7 @@ function SettingsPanel({
               />
             );
           })
-        : NATIVE_QUALITY_OPTIONS.map((option) => {
-            const selected = (qualityLock ?? "off") === option.value;
-            return isSheet ? (
-              <SheetRadioItem
-                key={option.value}
-                label={option.label}
-                selected={selected}
-                onClick={() => {
-                  onQualityLockChange?.(option.value as QualityLock);
-                  setView({ kind: "root" });
-                }}
-              />
-            ) : (
-              <DesktopItem
-                key={option.value}
-                radio
-                label={option.label}
-                selected={selected}
-                onClick={() => {
-                  onQualityLockChange?.(option.value as QualityLock);
-                  setView({ kind: "root" });
-                }}
-              />
-            );
-          })}
+        : null}
     </div>
   );
 

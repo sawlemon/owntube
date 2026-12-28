@@ -338,6 +338,9 @@ export function useHlsVodPlayback(
       const { default: HlsCtor } = await import("hls.js");
       if (cancelled || !videoRef.current) return;
       if (!HlsCtor.isSupported()) {
+        // Plain URL on the element, so no level API — the session quality
+        // picker takes over (see HlsVodBlock).
+        setNative(true);
         video.addEventListener("error", onElementError);
         video.src = src;
         video.addEventListener("loadedmetadata", applyStartAndPlay, {

@@ -105,8 +105,6 @@ export function PlayerChrome({
   quality,
   audio,
   captions,
-  qualityLock,
-  onQualityLockChange,
   settingsOpen,
   onSettingsOpenChange,
   cinemaMode,
@@ -1287,8 +1285,6 @@ export function PlayerChrome({
           captions={captions}
           rate={adapter.playbackRate}
           setRate={(r) => adapter.setPlaybackRate(r)}
-          qualityLock={qualityLock}
-          onQualityLockChange={onQualityLockChange}
           durationSeconds={adapter.duration}
           currentTimeSeconds={adapter.currentTime}
           videoId={videoId}
@@ -1308,8 +1304,6 @@ export function PlayerChrome({
           captions={captions}
           rate={adapter.playbackRate}
           setRate={(r) => adapter.setPlaybackRate(r)}
-          qualityLock={qualityLock}
-          onQualityLockChange={onQualityLockChange}
           durationSeconds={adapter.duration}
           currentTimeSeconds={adapter.currentTime}
           videoId={videoId}
