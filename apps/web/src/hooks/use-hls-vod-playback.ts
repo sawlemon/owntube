@@ -94,6 +94,12 @@ export function useHlsVodPlayback(
    * guess: what dash.js had measured when this takes over from it.
    */
   startBandwidthBps?: number,
+  /**
+   * Captured play/pause intent for a quality-lock manifest swap. Undefined on
+   * the initial source, when `autoPlay` decides; on a swap, overrides it so a
+   * deliberately paused video stays paused at the restored position.
+   */
+  sourceResumePlaying?: boolean,
 ): HlsVodPlaybackState {
   const hlsRef = useRef<Hls | null>(null);
   const onFatalErrorRef = useRef(onFatalError);
@@ -102,6 +108,8 @@ export function useHlsVodPlayback(
   startAtRef.current = startAtSeconds;
   const autoPlayRef = useRef(autoPlay);
   autoPlayRef.current = autoPlay;
+  const sourceResumePlayingRef = useRef(sourceResumePlaying);
+  sourceResumePlayingRef.current = sourceResumePlaying;
   const [audioItems, setAudioItems] = useState<{ label: string }[]>([]);
   const [audioIndex, setAudioIndex] = useState(0);
   const [native, setNative] = useState(false);
@@ -150,6 +158,9 @@ export function useHlsVodPlayback(
     };
     const play = () => {
       if (started) return;
+      // A quality-lock swap captured while paused must not be restarted by a
+      // late ready event from this retry driver.
+      if (sourceResumePlayingRef.current === false) return;
       // Never auto-start an ended video: play() on an ended element restarts
       // it from 0 (the "finished video replays itself" bug — canplay refires
       // around the ended transition and re-triggered this retry).
@@ -179,7 +190,16 @@ export function useHlsVodPlayback(
     setActiveLevel(-1);
     setAutoLevel(true);
 
+    // One seek + play per source, once metadata is available: hls.js's
+    // MANIFEST_PARSED can fire before the MediaSource has a duration, so a
+    // seek there is ignored. Waiting for loadedmetadata covers both hls.js
+    // and the native/fallback paths, and the guard prevents a second apply.
+    let startApplied = false;
     const applyStartAndPlay = () => {
+      if (startApplied || video.readyState < HTMLMediaElement.HAVE_METADATA) {
+        return;
+      }
+      startApplied = true;
       const start = startAtRef.current;
       if (typeof start === "number" && Number.isFinite(start) && start > 0) {
         try {
@@ -188,7 +208,8 @@ export function useHlsVodPlayback(
           /* not seekable yet */
         }
       }
-      if (autoPlayRef.current) void autoplayWithMutedFallback(video);
+      const shouldPlay = sourceResumePlayingRef.current ?? autoPlayRef.current;
+      if (shouldPlay) void autoplayWithMutedFallback(video);
     };
 
     // Native on iPhone and iPad (also in desktop mode), hls.js elsewhere; see
@@ -435,12 +456,17 @@ export function useHlsVodPlayback(
       });
       hls.loadSource(src);
       hls.attachMedia(video);
+      video.addEventListener("loadedmetadata", applyStartAndPlay);
+      if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        applyStartAndPlay();
+      }
     })();
 
     return () => {
       cancelled = true;
       clearElementErrorTimer();
       video.removeEventListener("error", onElementError);
+      video.removeEventListener("loadedmetadata", applyStartAndPlay);
       unregisterStats();
       setAudioImplRef.current = () => {};
       hls?.destroy();

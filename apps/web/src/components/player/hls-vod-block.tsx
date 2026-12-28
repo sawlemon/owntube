@@ -43,6 +43,10 @@ import {
   useShortsAudioPersist,
   useShortsUnmuteAfterPlay,
 } from "@/lib/shorts-audio-pref";
+import {
+  captureSourceResume,
+  resumeIntentForSource,
+} from "@/lib/source-swap-resume";
 import { cn } from "@/lib/utils";
 import type { VideoChapter } from "@/lib/video-chapters";
 import type { VideoHeatmap } from "@/server/catalog/types";
@@ -269,64 +273,45 @@ export function HlsVodBlock({
 
   const hlsSrc = decided && !dashSrc ? effectiveHlsSrc : "";
   // A quality-lock change swaps the signed manifest (filtered by the gateway).
-  // Resume at the current position, and playing state, instead of restarting.
-  const prevPlaybackSrcRef = useRef<{ hls: string; dash: string | null }>({
-    hls: hlsSrc,
-    dash: dashSrc,
+  // Capture the viewer's exact position and play/pause intent before the new
+  // source attaches, so both engines restore it instead of restarting or
+  // autoplaying a deliberately paused video.
+  const currentSource = { hls: hlsSrc, dash: dashSrc };
+  const prevSourceRef = useRef(currentSource);
+  const pendingResumeRef =
+    useRef<ReturnType<typeof captureSourceResume>["pending"]>(null);
+  const captured = captureSourceResume({
+    previous: prevSourceRef.current,
+    current: currentSource,
+    video: videoRef.current,
+    pending: pendingResumeRef.current,
   });
-  const pendingResumeRef = useRef<{
-    hls: string;
-    dash: string | null;
-    at: number;
-    playing: boolean;
-  } | null>(null);
-  if (
-    prevPlaybackSrcRef.current.hls !== hlsSrc ||
-    prevPlaybackSrcRef.current.dash !== dashSrc
-  ) {
-    const v = videoRef.current;
-    const hadSource =
-      Boolean(prevPlaybackSrcRef.current.hls) ||
-      Boolean(prevPlaybackSrcRef.current.dash);
-    if (
-      v &&
-      hadSource &&
-      Number.isFinite(v.currentTime) &&
-      v.currentTime > 0.25
-    ) {
-      pendingResumeRef.current = {
-        hls: hlsSrc,
-        dash: dashSrc,
-        at: v.currentTime,
-        playing: !v.paused && !v.ended,
-      };
-    }
-    prevPlaybackSrcRef.current = { hls: hlsSrc, dash: dashSrc };
-  }
-  const pendingResume =
-    pendingResumeRef.current &&
-    pendingResumeRef.current.hls === hlsSrc &&
-    pendingResumeRef.current.dash === dashSrc
-      ? pendingResumeRef.current
-      : null;
-  const resumeAt = pendingResume?.at;
+  prevSourceRef.current = captured.previous;
+  pendingResumeRef.current = captured.pending;
+  const pendingResume = resumeIntentForSource(captured.pending, currentSource);
+  const resumeAt =
+    pendingResume?.at ??
+    (fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds);
+  // undefined on the initial source → hooks use their normal autoplay prop;
+  // on a source swap → the captured play/pause intent wins.
+  const sourceResumePlaying = pendingResume?.playing;
 
   const hlsAudio = useHlsVodPlayback(
     videoRef,
     hlsSrc,
     reactKey,
-    resumeAt ??
-      (fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds),
+    resumeAt,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
     emitPlaybackError,
     fallbackStart?.key === reactKey ? fallbackStart.bandwidthBps : undefined,
+    sourceResumePlaying,
   );
 
   const dashQuality = useDashPlayback(
     videoRef,
     dashSrc ?? "",
     reactKey,
-    resumeAt ?? startAtSeconds,
+    pendingResume?.at ?? startAtSeconds,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
     () => {
       const video = videoRef.current;
@@ -424,34 +409,6 @@ export function HlsVodBlock({
   );
   const loopOn = useLoopMode((s) => s.on);
   const sleepTimerKind = useSleepTimer((s) => s.timer.kind);
-
-  // Apply the resume after a quality-lock source swap (the hook seeks on its
-  // own loadedmetadata handler; this restores the play state too).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the source swap.
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    const pending = pendingResumeRef.current;
-    if (!pending || pending.hls !== hlsSrc || pending.dash !== dashSrc) return;
-    let cancelled = false;
-    const apply = () => {
-      if (cancelled) return;
-      const pr = pendingResumeRef.current;
-      if (!pr) return;
-      try {
-        if (Number.isFinite(pr.at) && pr.at > 0) v.currentTime = pr.at;
-      } catch {
-        /* not seekable yet */
-      }
-      if (pr.playing) void v.play().catch(() => {});
-      pendingResumeRef.current = null;
-    };
-    v.addEventListener("loadedmetadata", apply, { once: true });
-    return () => {
-      cancelled = true;
-      v.removeEventListener("loadedmetadata", apply);
-    };
-  }, [hlsSrc, dashSrc, videoRef]);
 
   useReportVideoIntrinsics(videoRef, onVideoIntrinsics);
 
