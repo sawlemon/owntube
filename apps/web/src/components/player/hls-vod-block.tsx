@@ -439,6 +439,7 @@ export function HlsVodBlock({
     },
     defaultQualityHeightCap,
     fullscreenAutoBestQuality,
+    sourceResumePlaying,
   );
   // hls.js reports native playback when it falls back to a plain URL (level API
   // unavailable); follow that for the session picker and manifest params.
