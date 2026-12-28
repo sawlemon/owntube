@@ -18,6 +18,7 @@ import {
   migrateHomeBlockLayout,
   YT_PLAYLIST_ID,
 } from "@/lib/home-blocks";
+import { qualityLockSchema } from "@/lib/quality-lock";
 import {
   DEFAULT_QUICK_ACTIONS,
   LEGACY_DEFAULT_QUICK_ACTIONS_LIST,
@@ -147,6 +148,8 @@ export const appSettingsSchema = z.object({
   autoplayNext: z.boolean().default(true),
   /** Default watch-page quality rung (1080p, 720p, muxed 360p, …). */
   defaultPlaybackQuality: defaultPlaybackQualitySchema.default("1080p"),
+  /** Pin one resolution across players, including native HLS on iPhone/iPad. */
+  qualityLock: qualityLockSchema.default("off"),
   /**
    * DASH: jump to the single best available quality on entering fullscreen,
    * then revert to whatever was active (default-capped auto, or a manual
@@ -365,6 +368,7 @@ const defaultSettings: AppSettings = {
   autoplayNext: true,
   shortsPreloadNext: true,
   defaultPlaybackQuality: "1080p",
+  qualityLock: "off",
   fullscreenAutoBestQuality: false,
   captionLanguage: "original",
   blockedRecommendationChannels: [],

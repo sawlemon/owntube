@@ -27,6 +27,11 @@ import {
   writeDefaultPlaybackQuality,
 } from "@/lib/default-playback-quality";
 import {
+  QUALITY_LOCK_SELECT_OPTIONS,
+  type QualityLock,
+  writeQualityLock,
+} from "@/lib/quality-lock";
+import {
   DEFAULT_QUICK_ACTIONS,
   QUICK_ACTION_LABELS,
   QUICK_ACTION_VALUES,
@@ -98,6 +103,7 @@ function applyLocalMirrors(next: AppSettings) {
   setVisualTheme(next.visualTheme);
   writeWatchMiniEnabled(next.enableMiniPlayer ?? true);
   writeDefaultPlaybackQuality(next.defaultPlaybackQuality ?? "1080p");
+  writeQualityLock(next.qualityLock ?? "off");
   writeSponsorBlockPrefs(sponsorBlockPrefsFromAppSettings(next));
 }
 
@@ -522,13 +528,14 @@ type RowProps = { s: AppSettings; set: (patch: SettingsPatch) => void };
 
 function PlaybackSelects({ s, set }: RowProps) {
   const qualityId = useId();
+  const lockId = useId();
   const captionsId = useId();
   return (
     <>
       <SettingRow
         title="Default quality"
         htmlFor={qualityId}
-        description="720p and 360p start fastest; 1080p and up load video and audio separately."
+        description="Adaptive ceiling and starting quality; 720p and 360p start fastest. Does not stop the player dropping lower on its own — use Video quality below to pin it."
       >
         <select
           id={qualityId}
@@ -542,6 +549,26 @@ function PlaybackSelects({ s, set }: RowProps) {
           }
         >
           {DEFAULT_PLAYBACK_QUALITY_SELECT_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </SettingRow>
+      <SettingRow
+        title="Video quality"
+        htmlFor={lockId}
+        description="Pins one resolution and stops adaptive quality drops, including on iPhone/iPad where the player menu has no quality list. Auto keeps adaptive quality."
+      >
+        <select
+          id={lockId}
+          className={selectClassName}
+          value={s.qualityLock}
+          onChange={(e) =>
+            set({ qualityLock: e.currentTarget.value as QualityLock })
+          }
+        >
+          {QUALITY_LOCK_SELECT_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
             </option>

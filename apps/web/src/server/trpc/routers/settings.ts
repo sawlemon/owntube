@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { defaultPlaybackQualitySchema } from "@/lib/default-playback-quality";
+import { qualityLockSchema } from "@/lib/quality-lock";
 import {
   sponsorBlockCategorySchema,
   sponsorBlockModesSchema,
@@ -53,6 +54,7 @@ const settingsPatchSchema = z.object({
   autoplayNext: z.boolean().optional(),
   shortsPreloadNext: z.boolean().optional(),
   defaultPlaybackQuality: defaultPlaybackQualitySchema.optional(),
+  qualityLock: qualityLockSchema.optional(),
   fullscreenAutoBestQuality: z.boolean().optional(),
   captionLanguage: withoutDefault(
     appSettingsSchema.shape.captionLanguage,

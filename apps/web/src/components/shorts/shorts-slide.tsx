@@ -13,6 +13,7 @@ import { VideoPlayer } from "@/components/player/video-player";
 import { WatchTracker } from "@/components/player/watch-tracker";
 import { ShortsVerticalActions } from "@/components/shorts/shorts-vertical-actions";
 import { VideoThumbnailImg } from "@/components/videos/video-thumbnail-img";
+import type { QualityLock } from "@/lib/quality-lock";
 import {
   aspectRatioFromPixelDimensions,
   inferShortAspectRatioFromDetail,
@@ -36,6 +37,8 @@ type ShortsSlideProps = {
   signedIn?: boolean;
   /** Server-seeded detail so the first short plays without a client fetch. */
   initialDetail?: VideoDetail;
+  /** Account video-quality lock (applies to the player as on watch). */
+  qualityLock?: QualityLock;
   onWatched?: (videoId: string) => void;
   onEnded: () => void;
 };
@@ -49,6 +52,7 @@ export function ShortsSlide({
   preload = false,
   signedIn = false,
   initialDetail,
+  qualityLock,
   onWatched,
   onEnded,
 }: ShortsSlideProps) {
@@ -130,6 +134,7 @@ export function ShortsSlide({
         durationSeconds={detailQuery.data?.durationSeconds}
         shortsMode
         shortsActive={active}
+        qualityLock={qualityLock}
         onEnded={onEnded}
         onVideoIntrinsics={onVideoIntrinsics}
       />

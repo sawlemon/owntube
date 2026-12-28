@@ -139,6 +139,7 @@ export default async function KidsWatchPage({
             storyboard={detail.storyboard}
             scrubPreviewStreamSrc={previewStreamFromDetail(detail) ?? undefined}
             defaultPlaybackQuality={settings?.defaultPlaybackQuality ?? "1080p"}
+            qualityLock={settings?.qualityLock ?? "off"}
             autoplayOnWatch
             autoplayNextDefault
             upNext={
