@@ -41,6 +41,11 @@ import {
   readPlayerMediaPrefs,
   writePlayerVolumeOnly,
 } from "@/lib/player-media-prefs";
+import {
+  DEFAULT_QUALITY_LOCK,
+  type QualityLock,
+  readQualityLock,
+} from "@/lib/quality-lock";
 import type { SponsorBlockPrefs } from "@/lib/sponsorblock-prefs";
 import { cn } from "@/lib/utils";
 import type { VideoChapter } from "@/lib/video-chapters";
@@ -80,6 +85,8 @@ export type VideoPlayerProps = {
   /** Fired when the &lt;video&gt; element exposes intrinsic dimensions. */
   onVideoIntrinsics?: (width: number, height: number) => void;
   defaultPlaybackQuality?: DefaultPlaybackQuality;
+  /** Pin one resolution (applies to HLS and native iPhone/iPad HLS too). */
+  qualityLock?: QualityLock;
   /** DASH: jump to the best quality on entering fullscreen, restore on exit. */
   fullscreenAutoBestQuality?: boolean;
   /** Volume / mute captured at handoff from watch (optional). */
@@ -135,6 +142,7 @@ export function VideoPlayer({
   onEnded: onEndedExternal,
   onVideoIntrinsics,
   defaultPlaybackQuality: defaultPlaybackQualityProp,
+  qualityLock: qualityLockProp,
   fullscreenAutoBestQuality = false,
   restoredVolume,
   restoredMuted,
@@ -236,6 +244,9 @@ export function VideoPlayer({
   const dashQualityHeightCap = heightCapForDefaultQuality(
     resolvedDefaultQuality,
   );
+  const resolvedQualityLock =
+    qualityLockProp ??
+    (typeof window === "undefined" ? DEFAULT_QUALITY_LOCK : readQualityLock());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [failure, setFailure] = useState<{ src: string; at?: number } | null>(
     null,
@@ -488,6 +499,7 @@ export function VideoPlayer({
             restoredMuted={restoredMuted}
             onVideoIntrinsics={onVideoIntrinsics}
             defaultQualityHeightCap={dashQualityHeightCap}
+            qualityLock={resolvedQualityLock}
             fullscreenAutoBestQuality={fullscreenAutoBestQuality}
             dash={effectivePayload.dash}
             dvr={effectivePayload.dvr === true}

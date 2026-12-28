@@ -28,6 +28,12 @@ import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
 import { dashCodecTargetHeight } from "@/lib/default-playback-quality";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import {
+  playbackQualityParams,
+  type QualityLock,
+  qualityLockTarget,
+  withQueryParams,
+} from "@/lib/quality-lock";
+import {
   getShortsMuted,
   useShortsAudioPersist,
   useShortsUnmuteAfterPlay,
@@ -84,6 +90,7 @@ export function HlsVodBlock({
   restoredMuted,
   onVideoIntrinsics,
   defaultQualityHeightCap = 1080,
+  qualityLock = "off",
   fullscreenAutoBestQuality = false,
   dvr = false,
   dash,
@@ -125,6 +132,8 @@ export function HlsVodBlock({
   onVideoIntrinsics?: (width: number, height: number) => void;
   /** DASH ABR ceiling (both windowed and fullscreen) — null means uncapped. */
   defaultQualityHeightCap?: number | null;
+  /** Pin a resolution via manifest filtering (works on native HLS too). */
+  qualityLock?: QualityLock;
   /** Jump to the best DASH quality on entering fullscreen, restore on exit. */
   fullscreenAutoBestQuality?: boolean;
   /** Post-live DVR: plays as HLS everywhere. */
@@ -167,18 +176,49 @@ export function HlsVodBlock({
       return;
     }
     const families = supportedDashVideoFamilies();
+    const locked = qualityLockTarget(qualityLock);
     // Choose the codec for efficient HD first. Best and fullscreen boosts
     // can still use higher rungs when that same codec offers them.
-    const target = dashCodecTargetHeight(defaultQualityHeightCap);
+    const target =
+      locked === null
+        ? String(dashCodecTargetHeight(defaultQualityHeightCap))
+        : locked === "best"
+          ? "best"
+          : String(locked);
+    const lockParams =
+      qualityLock === "off"
+        ? {}
+        : playbackQualityParams(qualityLock, defaultQualityHeightCap);
     setDashDecision({
       key: reactKey,
       src: families.length
-        ? `${dash}&family=${families.join(",")}&dashTarget=${target}`
+        ? withQueryParams(
+            `${dash}&family=${families.join(",")}&dashTarget=${target}`,
+            lockParams,
+          )
         : null,
     });
-  }, [dash, reactKey, shortsMode, dashFailed, dvr, defaultQualityHeightCap]);
+  }, [
+    dash,
+    reactKey,
+    shortsMode,
+    dashFailed,
+    dvr,
+    defaultQualityHeightCap,
+    qualityLock,
+  ]);
   const decided = dashDecision?.key === reactKey;
   const dashSrc = decided ? dashDecision.src : null;
+  // HLS (both hls.js and iPhone/iPad native) reads the same manifest URL:
+  // a lock filters to one rung there; otherwise the default quality caps ABR.
+  const effectiveHlsSrc = useMemo(
+    () =>
+      withQueryParams(
+        src,
+        playbackQualityParams(qualityLock, defaultQualityHeightCap),
+      ),
+    [src, qualityLock, defaultQualityHeightCap],
+  );
   // Failures reach `emitPlaybackError` only through the playback hooks, never
   // from the <video>'s own error event: while dash.js owns the element its
   // errors are dash.js's to handle (it resets its MediaSource, then falls back
@@ -222,7 +262,7 @@ export function HlsVodBlock({
 
   const hlsAudio = useHlsVodPlayback(
     videoRef,
-    decided && !dashSrc ? src : "",
+    decided && !dashSrc ? effectiveHlsSrc : "",
     reactKey,
     fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
@@ -305,7 +345,7 @@ export function HlsVodBlock({
   // or added after loadedmetadata every run played. The manifest carries the
   // same captions in-band meanwhile. Keyed on the active source so a swap hides
   // them again in the same commit, before the new source is attached.
-  const activeSource = `${reactKey}|${dashSrc ?? (decided ? src : "")}`;
+  const activeSource = `${reactKey}|${dashSrc ?? (decided ? effectiveHlsSrc : "")}`;
   const [captionsReadyFor, setCaptionsReadyFor] = useState<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the <video> is keyed by reactKey, so a new stream is a new element to listen on.
   useEffect(() => {

@@ -372,6 +372,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                 defaultPlaybackQuality={
                   userSettings?.defaultPlaybackQuality ?? "1080p"
                 }
+                qualityLock={userSettings?.qualityLock ?? "off"}
                 fullscreenAutoBestQuality={
                   userSettings?.fullscreenAutoBestQuality ?? false
                 }

@@ -150,6 +150,7 @@ export function ShortsFeedClient({
     enabled: signedIn,
   });
   const preloadNext = settingsQuery.data?.shortsPreloadNext ?? true;
+  const qualityLock = settingsQuery.data?.qualityLock ?? "off";
 
   const { mutate: markShortSeenMutation } = trpc.shorts.markSeen.useMutation();
 
@@ -604,6 +605,7 @@ export function ShortsFeedClient({
                 index <= activeIndex + SHORTS_PREMOUNT_AHEAD
               }
               signedIn={signedIn}
+              qualityLock={qualityLock}
               initialDetail={
                 initialDetail?.videoId === video.videoId
                   ? initialDetail

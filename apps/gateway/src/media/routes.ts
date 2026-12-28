@@ -46,24 +46,74 @@ export function qualityHeight(t: { width: number; height: number }): number {
 }
 
 /**
- * What the client asked for: codec families it can decode, the best quality
- * it wants (`maxHeight`, compared with `qualityHeight`), and (`lang`) one audio language instead of all of them.
+ * Filter video tracks for a client's decode families, an optional adaptive
+ * ceiling (`maxHeight`), and an optional pinned resolution (`height`). A
+ * pinned height picks that rung (or the nearest lower rung when it isn't
+ * offered; `"best"` picks the highest); HLS also restricts to MP4 tracks
+ * because Apple players do not take WebM.
  */
-function selectTracks(presentation: Presentation, c: Context): Presentation {
+export function selectVideoTracks(
+  tracks: readonly VideoTrack[],
+  options: {
+    families: ReadonlySet<VideoFamily>;
+    maxHeight?: number;
+    height?: string;
+    mp4Only?: boolean;
+  },
+): VideoTrack[] {
+  const maxHeight = options.maxHeight ?? Number.POSITIVE_INFINITY;
+  const video = tracks.filter(
+    (v) =>
+      options.families.has(v.family) &&
+      qualityHeight(v) <= maxHeight &&
+      (!options.mp4Only || v.mimeType === "video/mp4"),
+  );
+  if (!options.height) return video;
+  const heights = [...new Set(video.map(qualityHeight))].sort((a, b) => a - b);
+  if (heights.length === 0) return video;
+  let target: number | undefined;
+  if (options.height === "best") {
+    target = heights[heights.length - 1];
+  } else {
+    const wanted = Number(options.height);
+    if (Number.isFinite(wanted) && wanted > 0) {
+      target = [...heights].reverse().find((h) => h <= wanted) ?? heights[0];
+    }
+  }
+  return target === undefined
+    ? video
+    : video.filter((v) => qualityHeight(v) === target);
+}
+
+/**
+ * What the client asked for: codec families it can decode, the best quality
+ * it wants (`maxHeight`, compared with `qualityHeight`), an optional pinned
+ * height (`height`), and (`lang`) one audio language instead of all of them.
+ */
+function selectTracks(
+  presentation: Presentation,
+  c: Context,
+  options: { mp4Only?: boolean } = {},
+): Presentation {
   const lang = c.req.query("lang");
   const inLanguage = lang
     ? presentation.audio.filter((a) => a.language === lang)
     : [];
-  const families = (c.req.query("family") ?? "avc,vp9,av01")
-    .split(",")
-    .filter((f): f is VideoFamily => FAMILIES.has(f as VideoFamily));
+  const families = new Set(
+    (c.req.query("family") ?? "avc,vp9,av01")
+      .split(",")
+      .filter((f): f is VideoFamily => FAMILIES.has(f as VideoFamily)),
+  );
   const maxHeight =
     Number(c.req.query("maxHeight")) || Number.POSITIVE_INFINITY;
   return {
     ...presentation,
-    video: presentation.video.filter(
-      (v) => families.includes(v.family) && qualityHeight(v) <= maxHeight,
-    ),
+    video: selectVideoTracks(presentation.video, {
+      families,
+      maxHeight,
+      ...(c.req.query("height") ? { height: c.req.query("height") } : {}),
+      ...(options.mp4Only ? { mp4Only: true } : {}),
+    }),
     // An unknown language keeps every track rather than none.
     audio: inLanguage.length > 0 ? inLanguage : presentation.audio,
   };
@@ -129,7 +179,9 @@ export function mediaRoutes(
         { "content-type": HLS, "cache-control": "no-store" },
       );
     }
-    const presentation = selectTracks(session.sources.presentation, c);
+    const presentation = selectTracks(session.sources.presentation, c, {
+      mp4Only: type === HLS,
+    });
     const dashTarget = c.req.query("dashTarget");
     if (type === "application/dash+xml" && dashTarget) {
       const height = dashTarget === "best" ? Infinity : Number(dashTarget);
