@@ -283,10 +283,10 @@ export function StatsForNerdsOverlay({
     <div
       // The panel takes pointer events inside its own bounds so it can scroll
       // and its text can be selected; taps outside it still reach the player.
-      className="ot-hide-scrollbar absolute left-3 top-3 z-40 w-[min(32rem,calc(100%-1.5rem))] max-h-[calc(100%-1.25rem)] overflow-x-hidden overflow-y-auto rounded-[4px] bg-[rgba(28,28,28,0.8)] px-3 pb-2 pt-1.5 text-[11px] leading-[1.4] text-white shadow-lg"
+      className="ot-hide-scrollbar absolute left-3 top-3 z-40 w-[min(32rem,calc(100%-1.5rem))] max-h-[calc(100%-1.25rem)] overflow-x-hidden overflow-y-auto rounded-[4px] bg-[rgba(28,28,28,0.8)] px-3 pb-2 text-[11px] leading-[1.4] text-white shadow-lg"
     >
       {/* Sticky so the close control stays reachable while the rows scroll. */}
-      <div className="sticky top-0 z-10 -mx-3 -mt-1.5 flex justify-end bg-[rgba(28,28,28,0.95)] px-3 pt-1.5">
+      <div className="sticky top-0 z-10 -mx-3 flex justify-end bg-[rgba(28,28,28,0.95)] px-3 pt-1.5">
         <button
           type="button"
           onClick={(e) => {

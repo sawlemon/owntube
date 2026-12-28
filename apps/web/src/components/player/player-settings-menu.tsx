@@ -477,12 +477,17 @@ export function SettingsMenu({
   ...props
 }: PlayerSettingsProps & { onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  // Keep the latest callback without re-running the mount/unmount effect when
+  // PlayerChrome re-renders (playing time updates). Re-running it also stole
+  // focus back to the gear button while the menu was open.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Element | null;
       if (rootRef.current?.contains(target)) return;
       if (target?.closest("[data-settings-toggle], [data-tap-surface]")) return;
-      onClose();
+      onCloseRef.current();
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => {
@@ -493,7 +498,7 @@ export function SettingsMenu({
       );
       if (trigger?.isConnected) trigger.focus();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div ref={rootRef} className="contents">
       <SettingsPanel {...props} variant="popover" onClose={onClose} />
