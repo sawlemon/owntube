@@ -55,7 +55,11 @@ export async function fetchRelatedChannels(
   const related = await Promise.all(
     seedIds.map(async (videoId) => {
       try {
-        return await fetchRelatedVideos({ videoId }, RELATED_PER_SEED);
+        return await fetchRelatedVideos(
+          { videoId },
+          RELATED_PER_SEED,
+          { priority: "background" },
+        );
       } catch {
         return null;
       }

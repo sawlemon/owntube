@@ -138,6 +138,23 @@ describe("fetchShortsFeedForViewer generic recycle", () => {
     vi.restoreAllMocks();
   });
 
+  it("caps generic feed search attempts", async () => {
+    const fetchShortsFeed = vi
+      .spyOn(shortsCatalog, "fetchShortsFeed")
+      .mockResolvedValue({ videos: [], continuation: "nextpage" });
+
+    const result = await fetchShortsFeedForViewer(
+      null as unknown as import("@/server/db/client").AppDb,
+      null,
+      { region: "FR", limit: 24 },
+    );
+
+    expect(fetchShortsFeed).toHaveBeenCalledTimes(4);
+    expect(result.videos).toHaveLength(0);
+
+    vi.restoreAllMocks();
+  });
+
   it("stops (no cursor) when a recycle pass yields nothing new", async () => {
     vi.spyOn(shortsCatalog, "fetchShortsFeed").mockResolvedValue({
       videos: [],

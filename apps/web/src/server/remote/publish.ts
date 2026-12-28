@@ -168,7 +168,10 @@ async function enrichVideoItems(
   const items = await mapWithConcurrency(rows, concurrency, async (r) => {
     const enc = await signedEnclosures(r.videoId, appOrigin);
     try {
-      const d = await fetchVideoDetail({ videoId: r.videoId });
+      const d = await fetchVideoDetail(
+        { videoId: r.videoId },
+        { priority: "background" },
+      );
       const chapters = parseChaptersFromDescription(
         d.description,
         d.durationSeconds,

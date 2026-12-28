@@ -1,7 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { writeCache } from "@/server/cache/video-cache";
+import * as catalog from "@/server/catalog";
 import type { UnifiedVideo } from "@/server/catalog/types";
-import { playlists, subscriptions, users } from "@/server/db/schema";
+import {
+  playlistItems,
+  playlists,
+  subscriptions,
+  users,
+} from "@/server/db/schema";
 import {
   buildAllFeeds,
   createVideoFactsResolver,
@@ -137,6 +143,48 @@ describe("buildAllFeeds channel items", () => {
         /^http:\/\/x\/media\/v\/longInWindow\/audio\.m4a\?exp=\d+&sig=/,
       );
     }
+  });
+});
+
+describe("buildAllFeeds list enrichment", () => {
+  it("asks for detail with background priority", async () => {
+    const detail = vi.spyOn(catalog, "fetchVideoDetail").mockResolvedValue({
+      videoId: "feedvideo01",
+      title: "Feed video",
+      description: "Description",
+      durationSeconds: 120,
+    } as never);
+    const { db } = createTestDb();
+    const user = db
+      .insert(users)
+      .values({
+        email: "a@example.com",
+        passwordHash: "x",
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      .returning()
+      .get();
+    const playlist = db
+      .insert(playlists)
+      .values({ userId: user.id, name: "Later", createdAt: 0, updatedAt: 0 })
+      .returning()
+      .get();
+    db.insert(playlistItems)
+      .values({
+        playlistId: playlist.id,
+        videoId: "feedvideo01",
+        addedAt: 0,
+        position: 0,
+      })
+      .run();
+
+    await buildAllFeeds(db, { appOrigin: "http://x" });
+    expect(detail).toHaveBeenCalledWith(
+      { videoId: "feedvideo01" },
+      { priority: "background" },
+    );
+    vi.restoreAllMocks();
   });
 });
 

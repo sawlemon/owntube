@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as catalog from "@/server/catalog";
 import { users, videoTopics, watchHistory } from "@/server/db/schema";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
 import { createTestDb } from "@/test/db";
@@ -53,6 +54,20 @@ describe("fillVideoTopics", () => {
     expect(JSON.parse(row?.tagsJson ?? "[]")).toEqual(["new tag"]);
     expect(row?.category).toBe("Gaming");
     expect(videosMissingTopics(db, 10)).toEqual([]);
+    sqlite.close();
+  });
+
+  it("fetches topics with background priority by default", async () => {
+    const spy = vi
+      .spyOn(catalog, "fetchVideoTopics")
+      .mockResolvedValue({ tags: ["tag"] });
+    const { db, sqlite } = setup(["topic000001"]);
+    const res = await fillVideoTopics(db, 10, undefined, 0);
+    expect(res.filled).toBe(1);
+    expect(spy).toHaveBeenCalledWith("topic000001", {
+      priority: "background",
+    });
+    vi.restoreAllMocks();
     sqlite.close();
   });
 

@@ -52,8 +52,14 @@ export function ShortsSlide({
   onWatched,
   onEnded,
 }: ShortsSlideProps) {
+  // A pre-warmed neighbour may only read the gateway's cache: a swipe that
+  // never happens must not spend a YouTube player ask. The active slide asks
+  // normally, so a cache miss during preload still plays once revealed.
+  const preloadOnly = preload && !active;
   const detailQuery = trpc.video.detail.useQuery(
-    { videoId: video.videoId },
+    preloadOnly
+      ? { videoId: video.videoId, cacheOnly: true }
+      : { videoId: video.videoId },
     {
       // Fetch for the active slide AND a pre-warmed adjacent one (so the player
       // can mount ahead of the swipe); server-seeded `initialData` lets the

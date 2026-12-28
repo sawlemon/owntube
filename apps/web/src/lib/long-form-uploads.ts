@@ -26,16 +26,30 @@ export type LongFormWindow = {
   newestPublishedAt: number | null;
 };
 
-export async function fetchLongFormWindowLive(
+/**
+ * Outcome of a live long-form feed read: `missing` is a definitive answer
+ * (HTTP 404, or a 200 listing no usable entries), while `failed` covers
+ * backoff, timeouts, other errors and non-404 error statuses. Only a
+ * definitive answer may be cached as `missing`; failures keep the previous
+ * cached window.
+ */
+export type LongFormFetchOutcome =
+  | { kind: "window"; window: LongFormWindow }
+  | { kind: "missing" }
+  | { kind: "failed" };
+
+export async function fetchLongFormWindowOutcome(
   channelId: string,
-): Promise<LongFormWindow | null> {
+): Promise<LongFormFetchOutcome> {
   const playlistId = longFormUploadsPlaylistId(channelId);
-  if (!playlistId) return null;
+  if (!playlistId) return { kind: "missing" };
   try {
     const url = new URL("https://www.youtube.com/feeds/videos.xml");
     url.searchParams.set("playlist_id", playlistId);
     const resp = await fetchYouTubeRss(url.toString());
-    if (!resp?.ok) return null;
+    if (!resp) return { kind: "failed" };
+    if (resp.status === 404) return { kind: "missing" };
+    if (!resp.ok) return { kind: "failed" };
     const xml = await resp.text();
     const ids = new Set<string>();
     let oldestPublishedAt: number | null = null;
@@ -59,11 +73,21 @@ export async function fetchLongFormWindowLive(
         }
       }
     }
-    if (ids.size === 0) return null;
-    return { ids, oldestPublishedAt, newestPublishedAt };
+    if (ids.size === 0) return { kind: "missing" };
+    return {
+      kind: "window",
+      window: { ids, oldestPublishedAt, newestPublishedAt },
+    };
   } catch {
-    return null;
+    return { kind: "failed" };
   }
+}
+
+export async function fetchLongFormWindowLive(
+  channelId: string,
+): Promise<LongFormWindow | null> {
+  const outcome = await fetchLongFormWindowOutcome(channelId);
+  return outcome.kind === "window" ? outcome.window : null;
 }
 
 /**

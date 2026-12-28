@@ -1,8 +1,17 @@
 import { Innertube, Log } from "youtubei.js";
 import { withKidsAge } from "./browse/kids.ts";
 import { type ClientIdentity, VISIONOS, WEB } from "./clients.ts";
-import { refusesSession } from "./playability.ts";
-import { type PlayerResult, requestPlayer } from "./player.ts";
+import {
+  type RequestPriority,
+  recordPlayed,
+  recordPlayerCall,
+  recordPoTokenFailure,
+  recordRefusal,
+  recordServerCooldown,
+  recordWall,
+} from "./metrics.ts";
+import { refusesSession, type Unplayable } from "./playability.ts";
+import { PlayerHttpError, type PlayerResult, requestPlayer } from "./player.ts";
 import type { PoTokenProvider } from "./potoken.ts";
 import type { SessionPool, YouTubeSession } from "./session.ts";
 
@@ -24,11 +33,13 @@ export interface YouTubeOptions {
   paceMs?: number;
   /**
    * Pre-validate each new session identity with one player request before
-   * a real ask uses it (default true). YouTube holds most new identities;
-   * discarding held ones at validation keeps user asks from burning their
-   * draws on them. Tests that script exact ask sequences turn this off.
+   * a real ask uses it (default false: validation burns unrelated `/player`
+   * probes, so it is opt-in and capped at one draw). Tests that script exact
+   * ask sequences keep this off.
    */
   validateIdentity?: boolean;
+  /** Cooldown after an HTTP 429 without Retry-After (default 60 s). */
+  serverCooldownMs?: number;
 }
 
 type Playable = PlayerResult & { session: YouTubeSession };
@@ -72,11 +83,22 @@ const REUSE = {
  */
 const WALL = { strikes: 3, firstMs: 120_000, maxMs: 15 * 60_000 };
 
-/** Visitor identities one ask may draw while YouTube holds new ones. */
+/** Visitor identities one ask may draw for transient "try again later" refusals. */
 const MAX_IDENTITIES = 3;
+
+/** Validation probes per identity check; unrelated `/player` traffic is kept to one. */
+const MAX_VALIDATION_DRAWS = 1;
+
+/** Default cooldown for an upstream HTTP 429 without Retry-After. */
+const SERVER_COOLDOWN_DEFAULT_MS = 60_000;
 
 /** A reliably playable video used to test whether an identity is on hold. */
 const VALIDATION_VIDEO_ID = "dQw4w9WgXcQ";
+
+/** A bot check or sign-in wall is an explicit refusal: do not retry identities. */
+function isExplicitRefusal(u: Unplayable | null): boolean {
+  return u?.kind === "bot-check" || u?.kind === "login-required";
+}
 
 /**
  * Keep youtubei.js to errors. Its parser warns, with the whole node dumped, on
@@ -99,6 +121,7 @@ export class YouTube {
   readonly #now: () => number;
   readonly #paceMs: number;
   readonly #validateIdentity: boolean;
+  readonly #serverCooldownMs: number;
   #nextAskAt = 0;
   /** Session id that last passed identity validation (or played a video). */
   #validatedSessionId: string | undefined;
@@ -123,6 +146,12 @@ export class YouTube {
     until: number;
     answer: Playable | undefined;
   } = { strikes: 0, pauseMs: WALL.firstMs, until: 0, answer: undefined };
+  /**
+   * A server-directed pause (HTTP 429 / Retry-After). Unlike the bot-check
+   * wall this holds every ask, interactive included, until the deadline;
+   * cached reusable answers still serve because they cost no upstream ask.
+   */
+  #serverCooldown: { until: number; answer: Playable } | undefined;
 
   constructor(pool: SessionPool, options: YouTubeOptions = {}) {
     this.#pool = pool;
@@ -130,7 +159,9 @@ export class YouTube {
     this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
     this.#paceMs = options.paceMs ?? 150;
-    this.#validateIdentity = options.validateIdentity ?? true;
+    this.#validateIdentity = options.validateIdentity ?? false;
+    this.#serverCooldownMs =
+      options.serverCooldownMs ?? SERVER_COOLDOWN_DEFAULT_MS;
   }
 
   /** Reserves the next player-request slot, `paceMs` after the previous one. */
@@ -152,17 +183,23 @@ export class YouTube {
   async player(
     videoId: string,
     identity: ClientIdentity = VISIONOS,
-    options: { reloadToken?: string; poToken?: string } = {},
+    options: {
+      reloadToken?: string;
+      poToken?: string;
+      priority?: RequestPriority;
+      validation?: boolean;
+    } = {},
   ): Promise<PlayerResult & { session: YouTubeSession }> {
     await this.#pace();
     const session = await this.#pool.session();
     const player = identity.deciphers ? await this.#pool.player() : undefined;
-    const { poToken: givenPoToken, ...rest } = options;
+    const { poToken: givenPoToken, priority, validation, ...rest } = options;
     const poToken =
       givenPoToken ??
       (identity.name === WEB.name
         ? await this.#playerPoToken(videoId, session.visitorData)
         : undefined);
+    recordPlayerCall(priority, validation === true);
     const result = await requestPlayer(
       {
         ...rest,
@@ -213,7 +250,9 @@ export class YouTube {
       priority?: "interactive" | "background";
     } = {},
   ): Promise<Playable> {
-    const { reloadToken, fresh, priority } = options;
+    const { reloadToken, fresh } = options;
+    const priority: RequestPriority =
+      options.priority === "interactive" ? "interactive" : "background";
     const kept = this.#answers.get(videoId);
     if (kept && !fresh && !reloadToken) {
       if (!kept.settled) return kept.answer; // being asked: share it
@@ -236,6 +275,11 @@ export class YouTube {
         return kept.settled;
       this.#lastFreshAt.set(videoId, this.#now());
     }
+    // A server-directed cooldown (HTTP 429 / Retry-After) holds every ask,
+    // interactive included, until its deadline. Cached reusable answers were
+    // returned above and still serve; nothing else goes upstream.
+    const paused = this.#serverCooldownAnswer();
+    if (paused) return paused;
     // A wall stops background asks (list metadata, previews, fresh URL
     // renewals). A viewer who clicked a video is interactive: still try, or
     // a wall raised by background traffic locks the viewer out of playback.
@@ -251,7 +295,14 @@ export class YouTube {
     // they run after whatever interactive work is already queued, never
     // ahead of a viewer who clicked later.
     let fromWall = false;
+    let synthetic = false;
     const run = async (): Promise<Playable> => {
+      const activeCooldown = this.#serverCooldownAnswer();
+      if (activeCooldown) {
+        fromWall = true;
+        synthetic = true;
+        return activeCooldown;
+      }
       const current = this.#wall;
       if (
         priority !== "interactive" &&
@@ -261,7 +312,23 @@ export class YouTube {
         fromWall = true;
         return current.answer;
       }
-      return this.#ask(videoId, reloadToken ? { reloadToken } : {});
+      try {
+        return await this.#ask(
+          videoId,
+          reloadToken ? { reloadToken } : {},
+          priority,
+        );
+      } catch (error) {
+        if (error instanceof PlayerHttpError) {
+          const refusal = await this.#openServerCooldown(error);
+          if (refusal) {
+            fromWall = true;
+            synthetic = true;
+            return refusal;
+          }
+        }
+        throw error;
+      }
     };
     let answer: Promise<Playable>;
     if (priority === "interactive") {
@@ -281,6 +348,10 @@ export class YouTube {
       if (this.#answers.get(videoId) === entry) this.#answers.delete(videoId);
       throw error;
     }
+    // A cooldown refusal must stand only until the server deadline: do not
+    // keep it as this video's reusable answer.
+    if (synthetic && this.#answers.get(videoId) === entry)
+      this.#answers.delete(videoId);
     // An answer handed out by the wall asked nothing upstream, so it must
     // not count as a fresh refusal (that would extend the pause for free).
     if (!fromWall) this.#heard(entry.settled);
@@ -288,31 +359,33 @@ export class YouTube {
   }
 
   /**
-   * `#askOnce`, and again on fresh sessions while YouTube refuses the
-   * session rather than the video (a bot check, "try again later"), up to
-   * `MAX_IDENTITIES` identities. YouTube puts most new visitor identities
-   * on hold (TypeType measured this 2026-12-07; seen live again 2026-12-21:
-   * one identity refused three videos in a row, the next played all of
-   * them), so one fresh retry often draws another held identity and gives
-   * up. Each refused identity is retired, including the last, so the next
-   * ask starts from an untested one instead of a known-refused one.
+   * `#askOnce`, and again on fresh sessions only for a transient
+   * "try again later" session refusal, up to `MAX_IDENTITIES` identities.
+   * An explicit bot check or sign-in wall is an answer about this client,
+   * not a held identity: retrying it on fresh identities just multiplies
+   * `/player` asks, so it is returned at once and counted against the wall
+   * by `#heard`. Each refused identity is retired, including the last, so
+   * the next ask starts from an untested one instead of a known-refused one.
    */
   async #ask(
     videoId: string,
     options: { reloadToken?: string },
+    priority: RequestPriority,
   ): Promise<Playable> {
     await this.#ensureIdentity();
-    let answer = await this.#askOnce(videoId, options);
+    let answer = await this.#askOnce(videoId, options, priority);
     for (
       let attempt = 1;
-      attempt < MAX_IDENTITIES && refusesSession(answer.unplayable);
+      attempt < MAX_IDENTITIES &&
+      refusesSession(answer.unplayable) &&
+      !isExplicitRefusal(answer.unplayable);
       attempt++
     ) {
       this.#log(
         `youtube refused session for ${videoId} (${answer.unplayable?.reason}); asking again on a new session`,
       );
       this.#pool.retire(answer.session);
-      answer = await this.#askOnce(videoId, options);
+      answer = await this.#askOnce(videoId, options, priority);
     }
     if (refusesSession(answer.unplayable)) this.#pool.retire(answer.session);
     if (answer.unplayable === null)
@@ -321,21 +394,20 @@ export class YouTube {
   }
 
   /**
-   * Makes sure the pool's current identity is not one YouTube is holding,
-   * before a real ask spends its draws on it. One player request for a
-   * reliably playable video: a session refusal (bot check, sign-in wall)
-   * retires the identity and draws the next, up to `MAX_IDENTITIES`. Any
-   * other answer — played, or refused about the video — accepts the
-   * identity. Runs inside the serialized ask chain, so draws are paced
-   * like asks. When every draw is held the ask proceeds anyway with a
-   * fresh identity; the wall still bounds the damage.
+   * Opt-in identity validation: at most one probe for a reliably playable
+   * video before a real ask uses a new identity. A session refusal retires
+   * that identity and lets the ask proceed with the next draw; any other
+   * answer — played, or refused about the video — accepts the identity.
+   * Runs inside the serialized ask chain, so draws are paced like asks.
    */
   async #ensureIdentity(): Promise<void> {
     if (!this.#validateIdentity) return;
-    for (let draw = 0; draw < MAX_IDENTITIES; draw++) {
+    for (let draw = 0; draw < MAX_VALIDATION_DRAWS; draw++) {
       const session = await this.#pool.session();
       if (session.id === this.#validatedSessionId) return;
-      const check = await this.player(VALIDATION_VIDEO_ID, VISIONOS);
+      const check = await this.player(VALIDATION_VIDEO_ID, VISIONOS, {
+        validation: true,
+      });
       if (!refusesSession(check.unplayable)) {
         this.#validatedSessionId = check.session.id;
         return;
@@ -350,8 +422,12 @@ export class YouTube {
   async #askOnce(
     videoId: string,
     options: { reloadToken?: string },
+    priority: RequestPriority,
   ): Promise<Playable> {
-    const first = await this.player(videoId, VISIONOS, options);
+    const first = await this.player(videoId, VISIONOS, {
+      ...options,
+      priority,
+    });
     const firstKind = first.unplayable?.kind;
     // VISIONOS is preferred (no PO token). Fall back to WEB when VISIONOS
     // refuses the video, or when it hits a bot check and we can attach a
@@ -363,11 +439,67 @@ export class YouTube {
       firstKind === "unavailable" ||
       (botCheck && Boolean(this.#poTokens));
     if (!firstKind || !shouldFallback) return first;
-    const fallback = await this.player(videoId, WEB, options);
+    const fallback = await this.player(videoId, WEB, {
+      ...options,
+      priority,
+    });
     const kind = fallback.unplayable?.kind;
     if (!kind || kind === "bot-check" || kind === "login-required")
       return fallback;
     return first;
+  }
+
+  /** The active server-directed cooldown's refusal, if its deadline is still ahead. */
+  #serverCooldownAnswer(): Playable | undefined {
+    const cooldown = this.#serverCooldown;
+    if (!cooldown) return undefined;
+    if (this.#now() < cooldown.until) return cooldown.answer;
+    this.#serverCooldown = undefined;
+    return undefined;
+  }
+
+  /**
+   * Turns an upstream HTTP 429 (or any response with Retry-After) into a
+   * shared, deadline-bound refusal: every ask waits until the deadline, and
+   * later asks reuse this refusal without touching the network.
+   */
+  async #openServerCooldown(
+    error: PlayerHttpError,
+  ): Promise<Playable | undefined> {
+    if (error.status !== 429 && error.retryAfterMs === undefined)
+      return undefined;
+    const waitMs =
+      error.retryAfterMs ??
+      (error.status === 429 ? this.#serverCooldownMs : undefined);
+    if (waitMs === undefined) return undefined;
+    const until = this.#now() + Math.max(0, waitMs);
+    const existing = this.#serverCooldown;
+    if (existing && existing.until >= until) return existing.answer;
+    let session: YouTubeSession;
+    try {
+      session = await this.#pool.session();
+    } catch {
+      return undefined;
+    }
+    const reason =
+      error.status === 429
+        ? "YouTube rate limited OwnTube (HTTP 429); try again later."
+        : `YouTube refused OwnTube (HTTP ${error.status}, Retry-After); try again later.`;
+    const unplayable: Unplayable = { kind: "unplayable", reason };
+    const answer: Playable = {
+      identity: VISIONOS,
+      raw: { playabilityStatus: { status: "UNPLAYABLE", reason } },
+      unplayable,
+      formats: [],
+      session,
+    };
+    this.#serverCooldown = { until, answer };
+    recordServerCooldown(until);
+    recordRefusal(unplayable);
+    this.#log(
+      `youtube HTTP ${error.status}; not asking for ${Math.round(Math.max(0, waitMs) / 1000)} s`,
+    );
+    return answer;
   }
 
   /** Whether a kept answer can be handed out again: young enough, and its session still in use. */
@@ -390,6 +522,8 @@ export class YouTube {
   #heard(answer: Playable): void {
     const wall = this.#wall;
     if (answer.unplayable === null) {
+      recordPlayed(this.#now());
+      recordWall(0);
       // One played answer ends the pause, but only halves the next one: a
       // wall that one lucky video clears completely invites hammering until
       // the next 120 s pause, forever.
@@ -401,10 +535,12 @@ export class YouTube {
       };
       return;
     }
+    recordRefusal(answer.unplayable);
     if (!refusesSession(answer.unplayable)) return;
     wall.strikes++;
     if (wall.strikes < WALL.strikes) return;
     wall.until = this.#now() + wall.pauseMs;
+    recordWall(wall.until);
     // Handed out for other videos too: only the refusal, nothing of this video.
     wall.answer = {
       ...answer,
@@ -437,6 +573,7 @@ export class YouTube {
     try {
       return await this.#poTokens.mintVisitor(visitorData);
     } catch (error) {
+      recordPoTokenFailure();
       this.#log(`po token for ${videoId} failed: ${(error as Error).message}`);
       return undefined;
     }

@@ -1,5 +1,6 @@
 import type { Catalog } from "@owntube/youtube/catalog";
 import type { KidsCatalog } from "@owntube/youtube/kids";
+import { metricsSnapshot } from "@owntube/youtube/metrics";
 import type { MusicCatalog } from "@owntube/youtube/music";
 import { Hono } from "hono";
 import { apiRoutes } from "./api/routes.ts";
@@ -27,6 +28,8 @@ export interface AppDeps {
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   app.get("/healthz", (c) => c.json({ ok: true }));
+  // Read-only in-process counters (internal network; no tokens or secrets).
+  app.get("/statusz", (c) => c.json(metricsSnapshot()));
   // CORS first: it answers the preflight before anything else runs.
   app.use("/media/*", mediaCors());
   app.use("/media/*", compressText());

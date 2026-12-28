@@ -134,9 +134,12 @@ export async function collectRelatedVideoCandidates(
     const batch = pickedSeeds.slice(i, i + concurrency);
     const settled = await Promise.allSettled(
       batch.map(async (seed) => {
+        // Pool builds must not spend player asks on cold related pages: a
+        // cache miss simply contributes no related rows to this build.
         const result = await fetchRelatedVideos(
           { videoId: seed.videoId },
           limitPerSeed,
+          { cache: "only", priority: "background" },
         );
         return { seed, videos: result.videos };
       }),

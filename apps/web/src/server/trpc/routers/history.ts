@@ -8,7 +8,7 @@ import { watchHistory } from "@/server/db/schema";
 import { fireHooks } from "@/server/hooks/run-hooks";
 import { deletePlaySessionsForVideo } from "@/server/play-sessions/store";
 import { removeWatchedFromQueue } from "@/server/queue/remove-watched";
-import { clearRecommendationCachesForUser } from "@/server/recommendation/engine";
+import { markRecommendationCachesDirty } from "@/server/recommendation/engine";
 import { loadWatchedVideoIdsForRecommendations } from "@/server/recommendation/watched-videos";
 import { protectedProcedure, router } from "@/server/trpc/init";
 
@@ -198,7 +198,7 @@ export const historyRouter = router({
           dequeued =
             removeWatchedFromQueue(ctx.db, ctx.userId, [input.videoId]).length >
             0;
-          clearRecommendationCachesForUser(ctx.userId);
+          markRecommendationCachesDirty(ctx.userId);
         }
         if (!input.isShort) {
           fireHooks({
@@ -243,7 +243,7 @@ export const historyRouter = router({
         dequeued =
           removeWatchedFromQueue(ctx.db, ctx.userId, [input.videoId]).length >
           0;
-        clearRecommendationCachesForUser(ctx.userId);
+        markRecommendationCachesDirty(ctx.userId);
       }
       if (!input.isShort) {
         fireHooks({

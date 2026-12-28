@@ -30,6 +30,10 @@ import {
   loadFavouriteRewatches,
 } from "@/server/recommendation/favourites";
 import {
+  createPoolDirtyTracker,
+  POOL_DIRTY_MIN_REBUILD_MS,
+} from "@/server/recommendation/pool-dirty";
+import {
   createPoolInvalidation,
   settlePoolBuild,
 } from "@/server/recommendation/pool-invalidation";
@@ -77,17 +81,26 @@ export type RecommendationResult = {
 
 type RecommendationPoolCacheEntry = {
   expiresAt: number;
+  /** When the pool finished building, for the dirty-rebuild grace interval. */
+  builtAt: number;
   coldStart: boolean;
   diversified: ScoredVideo[];
 };
 
-const RECOMMENDATION_POOL_CACHE_TTL_MS = 600_000;
+/**
+ * 20 minutes: outlasts the default 15-minute cache-warmer cycle, so the
+ * warmer refreshes the pool on schedule instead of a viewer's request hitting
+ * an expired pool.
+ */
+export const RECOMMENDATION_POOL_CACHE_TTL_MS = 20 * 60_000;
+export { POOL_DIRTY_MIN_REBUILD_MS };
 const recommendationPoolCache = new Map<string, RecommendationPoolCacheEntry>();
 const recommendationPoolInFlight = new Map<
   string,
   Promise<RecommendationPoolCacheEntry>
 >();
 const recommendationPoolInvalidation = createPoolInvalidation();
+const recommendationPoolDirty = createPoolDirtyTracker();
 
 function recommendationPoolCacheKey(
   userId: number,
@@ -274,6 +287,7 @@ export function clearRecommendationCachesForUser(userId?: number): void {
   clearShortsRecommendationCacheForUser(userId);
   clearTrendingTailCacheForUser(userId);
   recommendationPoolInvalidation.invalidate(userId);
+  recommendationPoolDirty.clear(userId);
   if (typeof userId !== "number" || !Number.isFinite(userId) || userId <= 0) {
     recommendationPoolCache.clear();
     recommendationPoolInFlight.clear();
@@ -286,6 +300,17 @@ export function clearRecommendationCachesForUser(userId?: number): void {
   for (const key of recommendationPoolInFlight.keys()) {
     if (key.startsWith(prefix)) recommendationPoolInFlight.delete(key);
   }
+}
+
+/**
+ * Marks the user's personalised pool stale after a feedback action (like,
+ * save, watched video) without dropping the cached pool or clearing the
+ * shorts/trending caches. The pool keeps serving until the grace interval
+ * passes, and bursts of actions collapse into one background rebuild.
+ */
+export function markRecommendationCachesDirty(userId?: number): void {
+  recommendationPoolInvalidation.invalidate(userId);
+  recommendationPoolDirty.mark(userId);
 }
 
 export async function getPersonalizedFeedVideos(
@@ -415,7 +440,10 @@ async function ensureRecommendationPool(
   );
   const now = Date.now();
   const cached = recommendationPoolCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
+  const dirtyRebuildDue = cached
+    ? recommendationPoolDirty.shouldRebuild(userId, cached.builtAt)
+    : false;
+  if (cached && cached.expiresAt > now && !dirtyRebuildDue) {
     return cached;
   }
 
@@ -429,6 +457,7 @@ async function ensureRecommendationPool(
   }
 
   const stillCurrent = recommendationPoolInvalidation.snapshot(userId);
+  const dirtyTokenAtStart = recommendationPoolDirty.pendingToken(userId);
   const task = (async (): Promise<RecommendationPoolCacheEntry> => {
     const nowSec = Math.floor(Date.now() / 1000);
     // With the earlier rewatch mix, only videos watched in the last couple of
@@ -773,11 +802,17 @@ async function ensureRecommendationPool(
       await appendRecommendationDebugLog(payload);
     }
 
-    return {
-      expiresAt: Date.now() + RECOMMENDATION_POOL_CACHE_TTL_MS,
+    const completedAt = Date.now();
+    const entry: RecommendationPoolCacheEntry = {
+      expiresAt: completedAt + RECOMMENDATION_POOL_CACHE_TTL_MS,
+      builtAt: completedAt,
       diversified,
       coldStart,
     };
+    if (stillCurrent()) {
+      recommendationPoolDirty.clearIfUnchanged(userId, dirtyTokenAtStart);
+    }
+    return entry;
   })();
   const settled = settlePoolBuild(
     task,

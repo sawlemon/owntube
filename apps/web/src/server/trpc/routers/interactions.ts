@@ -3,7 +3,10 @@ import { z } from "zod";
 import { watchHref } from "@/lib/yt-routes";
 import { fetchVideoSummaries } from "@/server/catalog";
 import { interactions } from "@/server/db/schema";
-import { clearRecommendationCachesForUser } from "@/server/recommendation/engine";
+import {
+  clearRecommendationCachesForUser,
+  markRecommendationCachesDirty,
+} from "@/server/recommendation/engine";
 import { getUserSettings, upsertUserSettings } from "@/server/settings/profile";
 import { protectedProcedure, router } from "@/server/trpc/init";
 
@@ -62,7 +65,7 @@ export const interactionsRouter = router({
           .run();
       }
 
-      clearRecommendationCachesForUser(ctx.userId);
+      markRecommendationCachesDirty(ctx.userId);
       return { ok: true };
     }),
   state: protectedProcedure

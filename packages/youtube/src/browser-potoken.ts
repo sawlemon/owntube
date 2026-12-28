@@ -58,7 +58,9 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
   /** Lightpanda allows one created context at a time; pages share it. */
   #browserContext: BrowserContext | undefined;
   #active: Session | undefined;
-  #creating: Promise<Session> | undefined;
+  #creating:
+    | { visitorData: string | undefined; done: Promise<Session> }
+    | undefined;
   #retired: Session[] = [];
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #mints = 0;
@@ -85,22 +87,24 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     if (this.#closed) throw new Error("potoken: browser closed");
     this.#mints++;
     this.#touch();
-    const session = await this.#session(visitorData);
     try {
-      const token = await withTimeout(
-        session.page.evaluate(mintPoTokenInPage, {
-          token: session.integrityToken,
-          binding,
-        }),
-        TIMEOUT_MS,
-        "potoken: browser mint timed out",
-      );
-      if (session.issued.size >= 1000) session.issued.clear();
-      session.issued.add(token);
-      return token;
-    } catch (error) {
-      this.#retire(session);
-      throw error;
+      const session = await this.#session(visitorData);
+      try {
+        const token = await withTimeout(
+          session.page.evaluate(mintPoTokenInPage, {
+            token: session.integrityToken,
+            binding,
+          }),
+          TIMEOUT_MS,
+          "potoken: browser mint timed out",
+        );
+        if (session.issued.size >= 1000) session.issued.clear();
+        session.issued.add(token);
+        return token;
+      } catch (error) {
+        this.#retire(session);
+        throw error;
+      }
     } finally {
       this.#mints--;
       this.#touch();
@@ -131,38 +135,55 @@ export class BrowserPoTokenMinter implements PoTokenProvider {
     this.#closed = true;
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     this.#idleTimer = undefined;
-    await this.#creating?.catch(() => undefined);
+    await this.#creating?.done.catch(() => undefined);
     await this.#shutdown();
   }
 
   async #session(visitorData: string | undefined): Promise<Session> {
-    const current = this.#active;
-    if (
-      current &&
-      current.visitorData === visitorData &&
-      !current.page.isClosed() &&
-      Date.now() < current.expiresAt
-    )
-      return current;
-    if (current) this.#retire(current);
-    if (!this.#creating) {
-      const creating = this.#create(visitorData);
-      this.#creating = creating;
-      creating.then(
-        (made) => {
+    for (;;) {
+      if (this.#closed) throw new Error("potoken: browser closed");
+      const current = this.#active;
+      if (
+        current &&
+        current.visitorData === visitorData &&
+        !current.page.isClosed() &&
+        Date.now() < current.expiresAt
+      )
+        return current;
+      const creating = this.#creating;
+      if (creating) {
+        if (creating.visitorData === visitorData) return creating.done;
+        // Another visitor's page is being made; wait for it to finish, then
+        // create the one this caller asked for instead of sharing the wrong
+        // visitor's page and integrity token.
+        await creating.done.catch(() => undefined);
+        continue;
+      }
+      if (current) this.#retire(current);
+      const slot: {
+        visitorData: string | undefined;
+        done: Promise<Session>;
+      } = {
+        visitorData,
+        done: Promise.resolve() as unknown as Promise<Session>,
+      };
+      const done = (async () => {
+        try {
+          const made = await this.#create(visitorData);
           if (this.#closed) {
-            void made.page.close().catch(() => {});
-            return;
+            await made.page.close().catch(() => {});
+            throw new Error("potoken: browser closed");
           }
           this.#active = made;
-          this.#creating = undefined;
-        },
-        () => {
-          this.#creating = undefined;
-        },
-      );
+          return made;
+        } finally {
+          if (this.#creating === slot) this.#creating = undefined;
+        }
+      })();
+      slot.done = done;
+      this.#creating = slot;
+      return done;
     }
-    return this.#creating as Promise<Session>;
   }
 
   #retire(session: Session): void {

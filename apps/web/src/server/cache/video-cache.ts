@@ -96,7 +96,7 @@ export function writeCache(
       },
     })
     .run();
-  logger.info("video_cache.write", {
+  logger.debug("video_cache.write", {
     cacheKey: key,
     kind,
     source,

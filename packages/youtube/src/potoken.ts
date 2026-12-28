@@ -2,6 +2,7 @@
 import { BotGuardClient } from "bgutils-js/botguard";
 import { buildURL, GOOG_API_KEY } from "bgutils-js/utils";
 import { JSDOM } from "jsdom";
+import { recordGenerateItAsk } from "./metrics.ts";
 
 /**
  * Mints PO tokens: proof to YouTube that BotGuard vouches for a request.
@@ -243,6 +244,9 @@ export function homeEventId(html: string): string | undefined {
  * have been seen and keep the shorter; if every answer is the same size,
  * keep the first.
  */
+/** GenerateIT asks per integrity-token mint (was 16; see fetchShortIntegrityToken). */
+const MAX_GENERATE_IT_ASKS = 3;
+
 export async function fetchShortIntegrityToken(
   fetch: typeof globalThis.fetch,
   userAgent: string,
@@ -250,6 +254,7 @@ export async function fetchShortIntegrityToken(
   timeoutMs = 25_000,
 ): Promise<{ integrityToken: string; estimatedTtlSecs?: number }> {
   const ask = async () => {
+    recordGenerateItAsk();
     const res = await fetch(buildURL("GenerateIT", true), {
       method: "POST",
       headers: {
@@ -276,7 +281,7 @@ export async function fetchShortIntegrityToken(
   const first = await ask();
   const firstSize = integrityTokenBytes(first.integrityToken);
   if (firstSize === 0) return first;
-  for (let attempt = 1; attempt < 16; attempt++) {
+  for (let attempt = 1; attempt < MAX_GENERATE_IT_ASKS; attempt++) {
     let next: { integrityToken: string; estimatedTtlSecs?: number };
     try {
       next = await ask();

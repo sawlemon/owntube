@@ -226,7 +226,8 @@ async function resolvePersonalizedShortsPage(
   };
 }
 
-const MAX_UNWATCHED_FETCH_ATTEMPTS = 20;
+/** Cap the generic sweep: past a few pages the seen filter is the wall, not supply. */
+const MAX_UNWATCHED_FETCH_ATTEMPTS = 4;
 
 const ALL_SHORTS_SEEN_WARNING =
   "No new shorts right now — you have already seen the available ones.";
