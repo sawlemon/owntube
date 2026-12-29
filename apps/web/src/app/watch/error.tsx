@@ -72,7 +72,7 @@ export default function WatchError({
       <p className="text-[hsl(var(--muted-foreground))]">
         OwnTube couldn't load this video.{" "}
         {autoRetrying
-          ? "Retrying automatically — YouTube is checking OwnTube for bots right now, which clears in a minute or two."
+          ? "Retrying automatically — the connection to YouTube failed or YouTube needs a moment."
           : "You can try again in a little while."}
       </p>
       <div className="flex flex-wrap justify-center gap-2">
