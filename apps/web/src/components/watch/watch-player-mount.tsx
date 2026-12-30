@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { usePlayerContext } from "@/components/player/player-context";
 import type { VideoPlayerProps } from "@/components/player/video-player";
 import { useWatchCinema } from "@/components/watch/watch-cinema-context";
 import { postToNativeApp } from "@/lib/native-app";
 import { cn } from "@/lib/utils";
+import type { WatchUpNext } from "@/lib/watch-up-next";
 
 type WatchPlayerMountProps = VideoPlayerProps & {
   isAuthed: boolean;
@@ -20,6 +21,11 @@ type WatchPlayerMountProps = VideoPlayerProps & {
   channelName?: string;
   /** Stored with each play session. */
   channelId?: string;
+  /**
+   * The optional feed fallback's Up next, delivered after the player mounts.
+   * Read in an effect, never suspended on, so it cannot delay playback.
+   */
+  lateUpNext?: Promise<WatchUpNext | null>;
 };
 
 /**
@@ -119,12 +125,13 @@ function NativeAppPlayerSlot({
 export function WatchPlayerMount({
   nativeApp = false,
   nativePanel = false,
+  lateUpNext,
   ...props
 }: WatchPlayerMountProps) {
   return nativeApp ? (
     <NativeAppPlayerSlot {...props} panel={nativePanel} />
   ) : (
-    <WebPlayerMount {...props} />
+    <WebPlayerMount {...props} lateUpNext={lateUpNext} />
   );
 }
 
@@ -133,24 +140,74 @@ function WebPlayerMount({
   channelName,
   channelId,
   nativePanel: _nativePanel,
+  lateUpNext,
   ...playerProps
 }: Omit<WatchPlayerMountProps, "nativeApp">) {
   const { setActive, registerSlot } = usePlayerContext();
   const cinema = useWatchCinema();
   const slotRef = useRef<HTMLDivElement | null>(null);
-  // Server props are stable per navigation; keep the latest in a ref so the
-  // activation effect only re-runs on a new video or a cinema-handle change.
-  const propsRef = useRef(playerProps);
-  propsRef.current = playerProps;
+  // Tie the resolved late value to the exact source promise: if an in-place
+  // prop update swaps the source, the old value is immediately stale.
+  const [lateState, setLateState] = useState<{
+    source: Promise<WatchUpNext | null> | undefined;
+    value: WatchUpNext | null | undefined;
+  }>(() => ({ source: lateUpNext, value: undefined }));
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-activate on new videoId/cinema; latest props come from the ref.
+  // The fallback promise resolves after mount. It only updates local state:
+  // the activation effect below merges the new Up next into the existing
+  // player, preserving payload, resume position and cinema state.
+  useEffect(() => {
+    if (!lateUpNext) return;
+    let cancelled = false;
+    void Promise.resolve(lateUpNext).then(
+      (next) => {
+        if (cancelled) return;
+        setLateState({ source: lateUpNext, value: next ?? null });
+      },
+      () => {
+        if (cancelled) return;
+        setLateState({ source: lateUpNext, value: null });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [lateUpNext]);
+
+  const lateResolved =
+    lateState.source === lateUpNext ? lateState.value : undefined;
+  const upNextPending = Boolean(lateUpNext) && lateResolved === undefined;
+  const effectiveUpNext =
+    lateResolved !== undefined ? lateResolved : playerProps.upNext;
+  // Server props are stable per navigation; keep the latest in a ref so the
+  // activation effect only re-runs on a new video, cinema change, or late
+  // fallback Up next.
+  const propsRef = useRef({
+    ...playerProps,
+    upNext: effectiveUpNext,
+    ...(upNextPending ? { upNextPending: true } : {}),
+  });
+  propsRef.current = {
+    ...playerProps,
+    upNext: effectiveUpNext,
+    ...(upNextPending ? { upNextPending: true } : {}),
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-activate on new videoId/cinema/Up next/pending; latest props come from the ref.
   useEffect(() => {
     setActive({
       isAuthed,
       props: { ...propsRef.current, cinema: cinema ?? null },
       recording: { channelId, channelName },
     });
-  }, [setActive, isAuthed, cinema, playerProps.videoId]);
+  }, [
+    setActive,
+    isAuthed,
+    cinema,
+    playerProps.videoId,
+    effectiveUpNext,
+    upNextPending,
+  ]);
 
   useEffect(() => {
     registerSlot(slotRef.current);
