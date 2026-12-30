@@ -4,6 +4,7 @@ import {
   captionStyleVars,
   DEFAULT_CAPTION_STYLE,
   nativeLoopEnabled,
+  nativeQualityBaseline,
   nativeQualityFromLock,
   nativeQualityOptions,
   nativeQualityParams,
@@ -187,6 +188,21 @@ describe("native HLS session quality helpers", () => {
     expect(nativeQualityFromLock("720p", options)).toBe("720");
     expect(nativeQualityFromLock("480p", options)).toBe("360");
     expect(nativeQualityFromLock("1080p", [])).toBe("auto");
+  });
+
+  it("keeps the baseline manifest quality independent of discovered variants", () => {
+    expect(nativeQualityBaseline("off")).toBe("auto");
+    expect(nativeQualityBaseline("best")).toBe("best");
+    expect(nativeQualityBaseline("720p")).toBe("720");
+    expect(nativeQualityBaseline("1080p")).toBe("1080");
+    expect(nativeQualityBaseline("480p")).toBe("480");
+    // The baseline URL does not depend on options arriving; the menu still
+    // maps the lock to the offered nearest-lower rung separately.
+    const options = nativeQualityOptions(parseHlsMasterVariants(master));
+    expect(nativeQualityParams(nativeQualityBaseline("480p"), 1080)).toEqual({
+      height: "480",
+    });
+    expect(nativeQualityFromLock("480p", options)).toBe("360");
   });
 
   it("maps session picks to manifest params without touching the persistent lock", () => {

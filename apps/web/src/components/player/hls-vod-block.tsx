@@ -36,6 +36,7 @@ import { prefersNativeHls } from "@/lib/native-hls";
 import {
   type HlsMasterVariant,
   nativeLoopEnabled,
+  nativeQualityBaseline,
   nativeQualityFromLock,
   nativeQualityOptions,
   nativeQualityParams,
@@ -56,6 +57,8 @@ import {
 } from "@/lib/shorts-audio-pref";
 import {
   captureSourceResume,
+  type PlaybackTrace,
+  playbackSourceKey,
   resumeIntentForSource,
 } from "@/lib/source-swap-resume";
 import { cn } from "@/lib/utils";
@@ -196,6 +199,8 @@ export function HlsVodBlock({
   const [sessionQualityOverride, setSessionQualityOverride] = useState<
     string | null
   >(null);
+  const [mobilePickerOpen, setMobilePickerOpen] = useState(false);
+  const pickerVisible = settingsOpen || mobilePickerOpen;
   // A new video (or a new account lock) starts from the baseline again; an
   // in-player pick lives only for this video and never writes settings/storage.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new video or account baseline.
@@ -203,26 +208,59 @@ export function HlsVodBlock({
     setSessionQualityOverride(null);
   }, [reactKey, qualityLock]);
 
+  const masterLoadedForRef = useRef<string | null>(null);
+  const masterRequestRef = useRef(0);
+  const probeIdentity = `${reactKey}\0${src}`;
+  const latestProbeIdentityRef = useRef(probeIdentity);
+  latestProbeIdentityRef.current = probeIdentity;
+  // Variant rows belong to this video/source; never carry them across media
+  // keys, and treat a failed/empty probe as retryable on the next open.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new media key/source.
+  useEffect(() => {
+    masterLoadedForRef.current = null;
+    setMasterVariants([]);
+  }, [reactKey, src]);
+
   // The unfiltered signed master lists every variant this video offers (the
   // playback URL itself may be filtered by `height`/`maxHeight`). Public media
-  // route, no auth or cookies needed.
+  // route, no auth or cookies needed. Only read it when the settings picker
+  // (desktop menu or mobile sheet) opens: startup must not make a second
+  // manifest request (and playback does not depend on the result — the
+  // baseline URL is already fixed).
   useEffect(() => {
-    if (!noLevelHls || !src) return;
+    if (
+      !noLevelHls ||
+      !src ||
+      !pickerVisible ||
+      masterLoadedForRef.current === probeIdentity
+    )
+      return;
     const controller = new AbortController();
-    setMasterVariants([]);
+    const identity = probeIdentity;
+    const request = ++masterRequestRef.current;
     void fetch(stripQualityParams(src), {
       credentials: "omit",
       signal: controller.signal,
     })
-      .then((res) => (res.ok ? res.text() : ""))
-      .then((text) => {
-        if (!controller.signal.aborted) {
-          setMasterVariants(parseHlsMasterVariants(text));
-        }
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const variants = parseHlsMasterVariants(await res.text());
+        return variants.length > 0 ? variants : null;
+      })
+      .then((variants) => {
+        if (
+          !variants ||
+          controller.signal.aborted ||
+          latestProbeIdentityRef.current !== identity ||
+          masterRequestRef.current !== request
+        )
+          return;
+        masterLoadedForRef.current = identity;
+        setMasterVariants(variants);
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [noLevelHls, src]);
+  }, [noLevelHls, src, pickerVisible, probeIdentity]);
 
   // Intrinsic decoded size: the real resolution playing now, used to label the
   // root Quality row and to degrade gracefully when the master can't be read.
@@ -249,7 +287,13 @@ export function HlsVodBlock({
     () => nativeQualityOptions(masterVariants, playingVariant),
     [masterVariants, playingVariant],
   );
-  const sessionQuality =
+  // The manifest value is fixed by the account baseline (or the viewer's
+  // session pick), never by which variants happen to have been discovered: a
+  // late-arriving master/intrinsic must not change effectiveHlsSrc and reload
+  // the video. The menu separately reflects the offered/effective rung.
+  const manifestQuality =
+    sessionQualityOverride ?? nativeQualityBaseline(qualityLock);
+  const menuQuality =
     sessionQualityOverride ?? nativeQualityFromLock(qualityLock, nativeOptions);
   const pickSessionQuality = useCallback((value: string) => {
     setSessionQualityOverride(value);
@@ -258,13 +302,13 @@ export function HlsVodBlock({
     () =>
       nativeQualityModel({
         options: nativeOptions,
-        value: sessionQuality,
+        value: menuQuality,
         playingLabel: playingVariant
           ? qualityLabel(playingVariant.width, playingVariant.height)
           : null,
         onChange: pickSessionQuality,
       }),
-    [nativeOptions, sessionQuality, playingVariant, pickSessionQuality],
+    [nativeOptions, menuQuality, playingVariant, pickSessionQuality],
   );
 
   // Play the DASH manifest where the browser can MSE-decode a better ladder
@@ -333,10 +377,10 @@ export function HlsVodBlock({
       withQueryParams(
         src,
         noLevelHls
-          ? nativeQualityParams(sessionQuality, defaultQualityHeightCap)
+          ? nativeQualityParams(manifestQuality, defaultQualityHeightCap)
           : playbackQualityParams(qualityLock, defaultQualityHeightCap),
       ),
-    [src, noLevelHls, sessionQuality, qualityLock, defaultQualityHeightCap],
+    [src, noLevelHls, manifestQuality, qualityLock, defaultQualityHeightCap],
   );
   // Failures reach `emitPlaybackError` only through the playback hooks, never
   // from the <video>'s own error event: while dash.js owns the element its
@@ -380,29 +424,105 @@ export function HlsVodBlock({
   const shortsShouldPlay = shortsMode && shortsActive && shortsWantsPlay;
 
   const hlsSrc = decided && !dashSrc ? effectiveHlsSrc : "";
-  // A quality-lock change swaps the signed manifest (filtered by the gateway).
-  // Capture the viewer's exact position and play/pause intent before the new
-  // source attaches, so both engines restore it instead of restarting or
-  // autoplaying a deliberately paused video.
+  // A quality-lock change, native session pick or DASH → HLS failure swaps the
+  // signed manifest while the <video> stays mounted. Capture the viewer's
+  // exact position and play/pause intent before the new source attaches, so
+  // both engines restore it instead of restarting or autoplaying a deliberately
+  // paused video. A source that never started records no paused-at-zero intent.
   const currentSource = { hls: hlsSrc, dash: dashSrc };
+  const sourceKey = playbackSourceKey(currentSource);
   const prevSourceRef = useRef(currentSource);
   const pendingResumeRef =
     useRef<ReturnType<typeof captureSourceResume>["pending"]>(null);
+  const traceRef = useRef<PlaybackTrace & { key: string }>({
+    key: sourceKey,
+    started: false,
+    intentPlaying: null,
+  });
+  const mediaKeyRef = useRef(reactKey);
+  const fallbackHandledRef = useRef<string | null>(null);
+
+  // A new media key is a new element: never carry the previous video's intent
+  // or trace into it, even if this component instance is reused.
+  if (mediaKeyRef.current !== reactKey) {
+    mediaKeyRef.current = reactKey;
+    pendingResumeRef.current = null;
+    traceRef.current = { key: sourceKey, started: false, intentPlaying: null };
+    prevSourceRef.current = currentSource;
+    fallbackHandledRef.current = null;
+  }
+
+  const previousSource = prevSourceRef.current;
+  const trace =
+    traceRef.current.key === playbackSourceKey(previousSource)
+      ? traceRef.current
+      : { started: false, intentPlaying: null };
+  const video = videoRef.current;
   const captured = captureSourceResume({
-    previous: prevSourceRef.current,
+    previous: previousSource,
     current: currentSource,
-    video: videoRef.current,
+    video: video
+      ? {
+          currentTime: video.currentTime,
+          paused: video.paused,
+          ended: video.ended,
+          started: trace.started,
+          intentPlaying: trace.intentPlaying,
+        }
+      : null,
     pending: pendingResumeRef.current,
   });
   prevSourceRef.current = captured.previous;
   pendingResumeRef.current = captured.pending;
+  if (traceRef.current.key !== sourceKey) {
+    traceRef.current = { key: sourceKey, started: false, intentPlaying: null };
+  }
   const pendingResume = resumeIntentForSource(captured.pending, currentSource);
-  const resumeAt =
-    pendingResume?.at ??
-    (fallbackStart?.key === reactKey ? fallbackStart.at : startAtSeconds);
+  const fallbackAt =
+    fallbackStart?.key === reactKey ? fallbackStart.at : undefined;
+  // A captured intent's null position means zero (e.g. paused at 0 after
+  // playing); it must not fall through to an old fallback/start position.
+  const resumeAt = pendingResume
+    ? (pendingResume.at ?? 0)
+    : (fallbackAt ?? startAtSeconds);
   // undefined on the initial source → hooks use their normal autoplay prop;
   // on a source swap → the captured play/pause intent wins.
   const sourceResumePlaying = pendingResume?.playing;
+
+  // Record explicit play/pause transitions for THIS source. Teardown pauses
+  // queued by a replaced source arrive with the old key (or before the new
+  // source has any data) and are ignored, so they cannot turn a never-started
+  // fallback into a user pause.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rebind on remount or source change.
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    const key = sourceKey;
+    const onPlay = () => {
+      if (traceRef.current.key === key) traceRef.current.intentPlaying = true;
+    };
+    const onPause = () => {
+      const current = traceRef.current;
+      if (current.key !== key) return;
+      // A teardown/load pause on a never-started source has no play intent
+      // behind it; only a started source or an explicit play+pause records it.
+      if (!current.started && current.intentPlaying !== true) return;
+      current.intentPlaying = false;
+    };
+    const onPlaying = () => {
+      if (traceRef.current.key !== key) return;
+      traceRef.current.started = true;
+      traceRef.current.intentPlaying = true;
+    };
+    el.addEventListener("play", onPlay);
+    el.addEventListener("pause", onPause);
+    el.addEventListener("playing", onPlaying);
+    return () => {
+      el.removeEventListener("play", onPlay);
+      el.removeEventListener("pause", onPause);
+      el.removeEventListener("playing", onPlaying);
+    };
+  }, [reactKey, sourceKey]);
 
   const hlsAudio = useHlsVodPlayback(
     videoRef,
@@ -419,13 +539,38 @@ export function HlsVodBlock({
     videoRef,
     dashSrc ?? "",
     reactKey,
-    pendingResume?.at ?? startAtSeconds,
+    resumeAt,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
     () => {
-      const video = videoRef.current;
-      const at = video?.currentTime;
+      if (fallbackHandledRef.current === reactKey) return;
+      fallbackHandledRef.current = reactKey;
+      const el = videoRef.current;
+      const at = el?.currentTime;
       // dash.js reports kbit/s; still registered here, before its teardown.
-      const kbps = video ? readEngineStats(video)?.bandwidthKbps : undefined;
+      const kbps = el ? readEngineStats(el)?.bandwidthKbps : undefined;
+      // Snapshot the viewer's position/intent before state updates or teardown
+      // replace the failed source. An untouched initial paused element yields
+      // null here, so the HLS fallback follows its normal autoplay prop.
+      const fallbackSource = { hls: effectiveHlsSrc, dash: null };
+      const activeTrace =
+        traceRef.current.key === sourceKey
+          ? traceRef.current
+          : { started: false, intentPlaying: null };
+      const fallback = captureSourceResume({
+        previous: currentSource,
+        current: fallbackSource,
+        video: el
+          ? {
+              currentTime: el.currentTime,
+              paused: el.paused,
+              ended: el.ended,
+              started: activeTrace.started,
+              intentPlaying: activeTrace.intentPlaying,
+            }
+          : null,
+        pending: null,
+      });
+      pendingResumeRef.current = fallback.pending;
       setFallbackStart({
         key: reactKey,
         at:
@@ -633,6 +778,7 @@ export function HlsVodBlock({
         captions={captionModel}
         settingsOpen={settingsOpen}
         onSettingsOpenChange={onSettingsOpenChange}
+        onMobileMenuOpenChange={setMobilePickerOpen}
         cinemaMode={cinemaMode}
         onExitCinema={onExitCinema}
         onToggleCinema={onToggleCinema}

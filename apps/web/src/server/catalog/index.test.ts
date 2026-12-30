@@ -88,9 +88,9 @@ describe("catalog", () => {
     await expect(
       fetchChannelPage({ channelId: UC }, { cache: "only" }),
     ).rejects.toBeInstanceOf(CatalogNotCachedError);
-    await expect(fetchChannelPage({ channelId: UC })).rejects.toBeInstanceOf(
-      UpstreamUnavailableError,
-    );
+    const outage = await fetchChannelPage({ channelId: UC }).catch((e) => e);
+    expect(outage).toBeInstanceOf(UpstreamUnavailableError);
+    expect(outage.kind).toBe("outage");
   });
 
   it("reports an upcoming stream with its start time", async () => {
@@ -115,7 +115,7 @@ describe("catalog", () => {
     expect(error.premiereTimestamp).toBe(2_000_000_000);
   });
 
-  it("reports YouTube refusing OwnTube for now as an outage, not an unavailable video", async () => {
+  it("reports YouTube refusing OwnTube for now as an explicit refusal, not an unavailable video", async () => {
     gateway(() => ({
       body: {
         ...summary("jNQXAC9IVRw"),
@@ -130,9 +130,33 @@ describe("catalog", () => {
         },
       },
     }));
-    await expect(
-      fetchVideoDetail({ videoId: "jNQXAC9IVRw" }),
-    ).rejects.toBeInstanceOf(UpstreamUnavailableError);
+    const refusal = await fetchVideoDetail({ videoId: "jNQXAC9IVRw" }).catch(
+      (e) => e,
+    );
+    expect(refusal).toBeInstanceOf(UpstreamUnavailableError);
+    expect(refusal.kind).toBe("refusal");
+  });
+
+  it("marks a bot-check playability refusal as an explicit refusal", async () => {
+    gateway(() => ({
+      body: {
+        ...summary("botcheck001"),
+        description: "",
+        keywords: [],
+        captions: [],
+        chapters: [],
+        related: [],
+        unplayable: {
+          kind: "bot-check",
+          reason: "Sign in to confirm you're not a bot",
+        },
+      },
+    }));
+    const refusal = await fetchVideoDetail({ videoId: "botcheck001" }).catch(
+      (e) => e,
+    );
+    expect(refusal).toBeInstanceOf(UpstreamUnavailableError);
+    expect(refusal.kind).toBe("refusal");
   });
 
   it("carries YouTube's chapter list, in order, when it has two or more", async () => {
@@ -227,11 +251,10 @@ describe("catalog", () => {
         unplayable: null,
       },
     }));
-    await fetchRelatedVideos(
-      { videoId: "seed0000001" },
-      5,
-      { cache: "only", priority: "background" },
-    );
+    await fetchRelatedVideos({ videoId: "seed0000001" }, 5, {
+      cache: "only",
+      priority: "background",
+    });
     expect(asked[0]?.searchParams.get("cache")).toBe("only");
     expect(asked[0]?.searchParams.get("priority")).toBe("background");
   });

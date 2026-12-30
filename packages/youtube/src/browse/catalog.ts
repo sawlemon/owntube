@@ -58,6 +58,8 @@ export type PlayerSource = (
   priority?: "interactive" | "background",
 ) => Promise<{ raw: RawPlayerResponse; unplayable: Unplayable | null }>;
 
+const OPTIONAL_VIDEO_PAGE_TIMEOUT_MS = 3_000;
+
 export async function optionalWithin<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -103,14 +105,20 @@ export class Catalog {
     const player = await this.#player(videoId, priority);
     const fetchNext =
       player.unplayable === null || !refusesSession(player.unplayable);
+    // `/next` carries optional metadata (related videos, heatmap, chapters,
+    // channel details). The primary player response is enough to play; a
+    // rejected or slow `/next` must not hold the video page. Missing page
+    // data leaves those fields empty/absent and the player's own metadata in
+    // their place.
     const next = fetchNext
-      ? await yt.actions
-          .execute("/next", {
+      ? await optionalWithin(
+          yt.actions.execute("/next", {
             videoId,
             racyCheckOk: true,
             contentCheckOk: true,
-          })
-          .catch(() => undefined)
+          }),
+          OPTIONAL_VIDEO_PAGE_TIMEOUT_MS,
+        )
       : undefined;
     // youtubei.js's own page model, over our player response and its page data.
     // Metadata from the primary player response and `/next` is optional: an

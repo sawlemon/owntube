@@ -56,13 +56,25 @@ describe("captureSourceResume", () => {
     expect(result.pending).toEqual({ source: second, at: 12, playing: true });
   });
 
-  it("captures pause at 0 without requesting a bogus seek", () => {
+  it("does not record an untouched initial paused-at-zero element as user intent", () => {
+    const first = dashSource("https://media.test/manifest.mpd");
+    const second = hlsOnly("https://media.test/master.m3u8");
+    const result = captureSourceResume({
+      previous: first,
+      current: second,
+      video: { ...media(0, true), started: false, intentPlaying: null },
+      pending: null,
+    });
+    expect(result.pending).toBeNull();
+  });
+
+  it("captures a real pause at 0 after playback started, without a bogus seek", () => {
     const first = hlsOnly("https://media.test/a.m3u8");
     const second = hlsOnly("https://media.test/b.m3u8");
     const result = captureSourceResume({
       previous: first,
       current: second,
-      video: media(0, true),
+      video: { ...media(0, true), started: true, intentPlaying: false },
       pending: null,
     });
     expect(result.pending).toEqual({
@@ -70,6 +82,67 @@ describe("captureSourceResume", () => {
       at: null,
       playing: false,
     });
+  });
+
+  it("does not replay an ended source even when play intent is still latched", () => {
+    const first = hlsOnly("https://media.test/a.m3u8");
+    const second = hlsOnly("https://media.test/b.m3u8");
+    const result = captureSourceResume({
+      previous: first,
+      current: second,
+      video: { ...media(120, true, true), started: true, intentPlaying: true },
+      pending: null,
+    });
+    expect(result.pending?.playing).toBe(false);
+  });
+
+  it("preserves a manual play intent made before playback started", () => {
+    const first = dashSource("https://media.test/manifest.mpd");
+    const second = hlsOnly("https://media.test/master.m3u8");
+    const result = captureSourceResume({
+      previous: first,
+      current: second,
+      video: { ...media(0, true), started: false, intentPlaying: true },
+      pending: null,
+    });
+    expect(result.pending).toEqual({
+      source: second,
+      at: null,
+      playing: true,
+    });
+  });
+
+  it("preserves an explicit pause before playback started", () => {
+    const first = hlsOnly("https://media.test/a.m3u8");
+    const second = hlsOnly("https://media.test/b.m3u8");
+    const result = captureSourceResume({
+      previous: first,
+      current: second,
+      video: { ...media(0, true), started: false, intentPlaying: false },
+      pending: null,
+    });
+    expect(result.pending).toEqual({
+      source: second,
+      at: null,
+      playing: false,
+    });
+  });
+
+  it("keeps a pre-captured fallback intent for its target source", () => {
+    const dash = dashSource("https://media.test/manifest.mpd");
+    const hls = hlsOnly("https://media.test/master.m3u8");
+    const preCaptured: SourceResumeIntent = {
+      source: hls,
+      at: null,
+      playing: true,
+    };
+    const result = captureSourceResume({
+      previous: dash,
+      current: hls,
+      video: { ...media(0, true), started: false, intentPlaying: null },
+      pending: preCaptured,
+    });
+    expect(result.pending).toBe(preCaptured);
   });
 
   it("keeps the intent latched for the same source across renders", () => {

@@ -481,7 +481,22 @@ export function nativeQualityOptions(
   return [auto];
 }
 
-/** Seed the session picker from the persistent account lock (baseline only). */
+/**
+ * Manifest quality value for the persistent account lock. Independent of the
+ * video's offered variants so the source URL (and playback) stays stable as
+ * variants/intrinsics arrive. Numeric values are passed as `height=` and the
+ * gateway picks that rung or the nearest lower one.
+ */
+export function nativeQualityBaseline(lock: QualityLock): string {
+  const target = qualityLockTarget(lock);
+  if (target === null) return "auto";
+  return target === "best" ? "best" : String(target);
+}
+
+/**
+ * Seed the session menu from the persistent account lock, mapped to the
+ * offered rung the gateway selects (nearest lower for numeric locks).
+ */
 export function nativeQualityFromLock(
   lock: QualityLock,
   options: readonly NativeQualityOption[],

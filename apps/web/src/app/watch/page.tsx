@@ -1,11 +1,9 @@
-import { HydrationBoundary } from "@tanstack/react-query";
-import { createServerSideHelpers } from "@trpc/react-query/server";
 import type { Metadata } from "next";
 import { unstable_noStore as noStore } from "next/cache";
 import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import superjson from "superjson";
+import { cache } from "react";
 import { ChannelSubscribeButton } from "@/components/channel/channel-subscribe-button";
 import { InteractionButtons } from "@/components/player/interaction-buttons";
 import { WatchChannelTags } from "@/components/player/watch-channel-tags";
@@ -42,14 +40,16 @@ import {
 } from "@/lib/watch-playback";
 import { watchUpNext } from "@/lib/watch-up-next";
 import { readWatchParams, type WatchParams } from "@/lib/youtube-url";
-import { watchHref } from "@/lib/yt-routes";
+import { watchHref, youtubeWatchHref } from "@/lib/yt-routes";
 import { auth } from "@/server/auth";
 import { fetchLiveVideos, fetchVideoDetail } from "@/server/catalog";
 import type { UnifiedVideo, VideoDetail } from "@/server/catalog/types";
 import { videoDetailInputSchema } from "@/server/catalog/types";
 import { getDb } from "@/server/db/client";
+import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamAgeRestrictedError } from "@/server/errors/upstream-age-restricted";
 import { UpstreamLiveUpcomingError } from "@/server/errors/upstream-live-upcoming";
+import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
 import { UpstreamVideoUnavailableError } from "@/server/errors/upstream-video-unavailable";
 import {
   getWatchResumeSeconds,
@@ -61,12 +61,39 @@ import {
   normalizeTrendingRegionStored,
   withoutBlockedChannels,
 } from "@/server/settings/profile";
-import { createTRPCContext } from "@/server/trpc/context";
-import { appRouter } from "@/server/trpc/root";
 
 type WatchPageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+const SIDEBAR_FALLBACK_TIMEOUT_MS = 3_000;
+
+// One request-scoped read shared by generateMetadata and WatchPage, keyed by
+// the primitive video id. Next renders metadata and the page in one React
+// request cache, so metadata gets the title from the page's normal-priority
+// detail read instead of starting a separate background read that the page
+// would join in flight.
+const getWatchVideoDetail = cache(
+  (videoId: string): Promise<VideoDetail> => fetchVideoDetail({ videoId }),
+);
+
+/** The feed fallback is optional: never let a slow or failing feed keep the video page/player from rendering. */
+async function optionalSidebarVideos(
+  load: () => Promise<UnifiedVideo[]>,
+): Promise<UnifiedVideo[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      load().catch(() => []),
+      new Promise<UnifiedVideo[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), SIDEBAR_FALLBACK_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /**
  * YouTube-canonical: the video id lives in `?v=`, the start time in `?t=` (or
@@ -91,9 +118,7 @@ export async function generateMetadata({
   if (!videoId) return { title: "Video" };
   const input = videoDetailInputSchema.parse({ videoId });
   try {
-    // The page's own detail read is the interactive one; the metadata title is
-    // auxiliary, so it must not queue ahead of a viewer's player ask.
-    const detail = await fetchVideoDetail(input, { priority: "background" });
+    const detail = await getWatchVideoDetail(input.videoId);
     return { title: detail.title };
   } catch (error) {
     if (error instanceof UpstreamLiveUpcomingError) {
@@ -136,8 +161,12 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
   let upcomingLive: UpstreamLiveUpcomingError | null = null;
   let ageRestricted: UpstreamAgeRestrictedError | null = null;
   let unavailable: UpstreamVideoUnavailableError | null = null;
+  let upstreamBlocked:
+    | UpstreamUnavailableError
+    | RateLimitExceededError
+    | null = null;
   try {
-    detail = await fetchVideoDetail(input);
+    detail = await getWatchVideoDetail(input.videoId);
   } catch (error) {
     if (error instanceof UpstreamLiveUpcomingError) {
       upcomingLive = error;
@@ -145,6 +174,14 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       ageRestricted = error;
     } else if (error instanceof UpstreamVideoUnavailableError) {
       unavailable = error;
+    } else if (
+      (error instanceof UpstreamUnavailableError && error.kind === "refusal") ||
+      error instanceof RateLimitExceededError
+    ) {
+      // An explicit upstream refusal (bot check, rate limit) is not a
+      // transport outage: render it here so the error boundary does not
+      // automatically re-ask the refused request.
+      upstreamBlocked = error;
     } else {
       throw error;
     }
@@ -184,16 +221,20 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
   ).slice(0, 20);
 
   let sidebarFromFeedFallback = false;
-  if (sidebarVideos.length === 0) {
-    const feedVideosRaw = isAuthed
-      ? (
-          await getRecommendations(db, userId, {
-            page: 1,
-            pageSize: 28,
-            region: feedRegion,
-          })
-        ).videos
-      : (await fetchLiveVideos({ limit: 28 })).videos;
+  // The related list only renders with a video detail; don't start optional
+  // feed work for error/blocked/upcoming states that discard it.
+  if (detail && sidebarVideos.length === 0) {
+    const feedVideosRaw = await optionalSidebarVideos(async () =>
+      isAuthed
+        ? (
+            await getRecommendations(db, userId, {
+              page: 1,
+              pageSize: 28,
+              region: feedRegion,
+            })
+          ).videos
+        : (await fetchLiveVideos({ limit: 28 })).videos,
+    );
     sidebarVideos = feedVideosRaw
       .filter((v) => v.videoId !== videoId)
       .slice(0, 20);
@@ -252,27 +293,17 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       ? "Age-restricted video"
       : unavailable
         ? "Video unavailable"
-        : "Live stream");
+        : upstreamBlocked
+          ? "Blocked by YouTube"
+          : "Live stream");
+  const youtubeWatchUrl = youtubeWatchHref(videoId, { t: startAtSeconds });
+  const upstreamBlockedMessage =
+    upstreamBlocked instanceof RateLimitExceededError
+      ? "YouTube is rate-limiting OwnTube right now. Try again in a while."
+      : upstreamBlocked?.message;
   const upcomingMessage =
     upcomingLive?.message ??
     "This live stream has not started yet. Check back when it goes live.";
-
-  // Hydrate the first page of comments when it's already cached (the warmer
-  // caches comments for likely-next videos), so the watch page doesn't fire a
-  // client round-trip for them. cache-only never blocks SSR on upstream; a cold
-  // miss simply isn't seeded and the client fetches on mount as before.
-  const commentsHelpers = createServerSideHelpers({
-    router: appRouter,
-    ctx: { ...(await createTRPCContext()), prefetchCacheOnly: true },
-    transformer: superjson,
-  });
-  if (detail && !isLive) {
-    await commentsHelpers.video.comments
-      .prefetchInfinite({ videoId: detail.videoId, sortBy: "top" })
-      .catch(() => {
-        // cold cache — client fetches on mount
-      });
-  }
 
   // Sidebar content, in both normal and cinema mode: queue, chapters, related.
   const chaptersNode =
@@ -322,186 +353,247 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
   ) : null;
 
   return (
-    <HydrationBoundary state={commentsHelpers.dehydrate()}>
-      <WatchCinemaProvider
-        initialCinemaMode={
-          parseCinemaCookie((await cookies()).get(CINEMA_COOKIE)?.value) ??
-          Boolean(userSettings?.defaultCinemaMode)
+    <WatchCinemaProvider
+      initialCinemaMode={
+        parseCinemaCookie((await cookies()).get(CINEMA_COOKIE)?.value) ??
+        Boolean(userSettings?.defaultCinemaMode)
+      }
+    >
+      {startAtSeconds === undefined ? (
+        <WatchHashStartTime videoId={videoId} />
+      ) : null}
+      <WatchPageGrid
+        player={
+          isUpcoming ? (
+            <WatchUpcomingLive
+              title={pageTitle}
+              message={upcomingMessage}
+              premiereTimestamp={upcomingLive?.premiereTimestamp}
+              publishedText={detail?.publishedText}
+            />
+          ) : ageRestricted ? (
+            <WatchAgeRestricted
+              title={pageTitle}
+              message={ageRestricted.message}
+            />
+          ) : unavailable ? (
+            <WatchVideoUnavailable
+              title={pageTitle}
+              message={unavailable.reason}
+              watchHref={youtubeWatchUrl}
+            />
+          ) : upstreamBlocked ? (
+            <WatchVideoUnavailable
+              title={pageTitle}
+              message={
+                upstreamBlockedMessage ?? "YouTube blocked this request."
+              }
+              watchHref={youtubeWatchUrl}
+              blocked
+            />
+          ) : videoPayload && detail ? (
+            <WatchPlayerMount
+              key={detail.videoId}
+              isAuthed={isAuthed}
+              nativeApp={isNativeAppUserAgent(h.get("user-agent"))}
+              nativePanel={nativePanel !== null}
+              channelName={detail.channelName}
+              channelId={detail.channelId}
+              videoId={detail.videoId}
+              offerYouTubeLink
+              payload={videoPayload}
+              captions={videoCaptions}
+              title={detail.title}
+              poster={poster ?? undefined}
+              chapters={chapters}
+              heatmap={isLive ? undefined : detail.heatmap}
+              startAtSeconds={effectiveStartAtSeconds}
+              isLive={isLive}
+              defaultPlaybackQuality={
+                userSettings?.defaultPlaybackQuality ?? "1080p"
+              }
+              qualityLock={userSettings?.qualityLock ?? "off"}
+              fullscreenAutoBestQuality={
+                userSettings?.fullscreenAutoBestQuality ?? false
+              }
+              autoplayOnWatch={
+                (userSettings?.autoplayOnWatch ?? true) && !videoWatched
+              }
+              autoplayNextDefault={userSettings?.autoplayNext}
+              upNext={upNext}
+              sponsorBlockPrefs={
+                userSettings && !isLive
+                  ? sponsorBlockPrefsFromAppSettings(userSettings)
+                  : undefined
+              }
+              durationSeconds={detail.durationSeconds}
+              storyboard={isLive ? undefined : detail.storyboard}
+              scrubPreviewStreamSrc={scrubPreviewStreamSrc}
+            />
+          ) : (
+            <div className="rounded-xl border bg-[hsl(var(--muted))] p-6 text-sm text-[hsl(var(--muted-foreground))]">
+              No playable stream is available for this video.
+            </div>
+          )
         }
-      >
-        {startAtSeconds === undefined ? (
-          <WatchHashStartTime videoId={videoId} />
-        ) : null}
-        <WatchPageGrid
-          player={
-            isUpcoming ? (
-              <WatchUpcomingLive
-                title={pageTitle}
-                message={upcomingMessage}
-                premiereTimestamp={upcomingLive?.premiereTimestamp}
-                publishedText={detail?.publishedText}
-              />
-            ) : ageRestricted ? (
-              <WatchAgeRestricted
-                title={pageTitle}
-                message={ageRestricted.message}
-              />
-            ) : unavailable ? (
-              <WatchVideoUnavailable
-                title={pageTitle}
-                message={unavailable.reason}
-              />
-            ) : videoPayload && detail ? (
-              <WatchPlayerMount
-                key={detail.videoId}
-                isAuthed={isAuthed}
-                nativeApp={isNativeAppUserAgent(h.get("user-agent"))}
-                nativePanel={nativePanel !== null}
-                channelName={detail.channelName}
-                channelId={detail.channelId}
-                videoId={detail.videoId}
-                offerYouTubeLink
-                payload={videoPayload}
-                captions={videoCaptions}
-                title={detail.title}
-                poster={poster ?? undefined}
-                chapters={chapters}
-                heatmap={isLive ? undefined : detail.heatmap}
-                startAtSeconds={effectiveStartAtSeconds}
-                isLive={isLive}
-                defaultPlaybackQuality={
-                  userSettings?.defaultPlaybackQuality ?? "1080p"
-                }
-                qualityLock={userSettings?.qualityLock ?? "off"}
-                fullscreenAutoBestQuality={
-                  userSettings?.fullscreenAutoBestQuality ?? false
-                }
-                autoplayOnWatch={
-                  (userSettings?.autoplayOnWatch ?? true) && !videoWatched
-                }
-                autoplayNextDefault={userSettings?.autoplayNext}
-                upNext={upNext}
-                sponsorBlockPrefs={
-                  userSettings && !isLive
-                    ? sponsorBlockPrefsFromAppSettings(userSettings)
-                    : undefined
-                }
-                durationSeconds={detail.durationSeconds}
-                storyboard={isLive ? undefined : detail.storyboard}
-                scrubPreviewStreamSrc={scrubPreviewStreamSrc}
-              />
-            ) : (
-              <div className="rounded-xl border bg-[hsl(var(--muted))] p-6 text-sm text-[hsl(var(--muted-foreground))]">
-                No playable stream is available for this video.
-              </div>
-            )
-          }
-          primary={
-            <>
-              <div className="space-y-3">
-                <div className="space-y-1">
-                  <h1 className="ot-video-card-title m-0 text-lg font-bold leading-6 text-[hsl(var(--foreground))] sm:text-xl sm:leading-7">
-                    <DeArrowTitle videoId={videoId} title={pageTitle} />
-                  </h1>
-                  <p className="m-0 flex flex-wrap items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
-                    {isLive ? (
-                      <span className="rounded-md bg-[hsl(var(--primary))] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">
-                        LIVE
-                      </span>
-                    ) : null}
-                    <span>
-                      {viewsLabel ?? null}
-                      {viewsLabel && publishedLabel ? " · " : null}
-                      {publishedLabel ?? null}
+        primary={
+          <>
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <h1 className="ot-video-card-title m-0 text-lg font-bold leading-6 text-[hsl(var(--foreground))] sm:text-xl sm:leading-7">
+                  <DeArrowTitle videoId={videoId} title={pageTitle} />
+                </h1>
+                <p className="m-0 flex flex-wrap items-center gap-2 text-sm text-[hsl(var(--muted-foreground))]">
+                  {isLive ? (
+                    <span className="rounded-md bg-[hsl(var(--primary))] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">
+                      LIVE
                     </span>
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-[hsl(var(--border))] pb-4">
-                  {/* One line, as on YouTube: the channel block takes only its
+                  ) : null}
+                  <span>
+                    {viewsLabel ?? null}
+                    {viewsLabel && publishedLabel ? " · " : null}
+                    {publishedLabel ?? null}
+                  </span>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-[hsl(var(--border))] pb-4">
+                {/* One line, as on YouTube: the channel block takes only its
                       own width and the action buttons sit at the right end.
                       The buttons wrap onto their own line only when the row is
                       too narrow; the min width keeps the channel block from
                       being squeezed first (on phones that shrank the name to
                       nothing and pushed Subscribe over the buttons). */}
-                  <div className="flex min-w-[16rem] max-w-full flex-[0_1_auto] items-center gap-3">
-                    {detail?.channelId ? (
-                      <Link
-                        href={`/channel/${encodeURIComponent(detail.channelId)}`}
-                        className="shrink-0"
-                      >
-                        <ChannelAvatarCircle
-                          imageUrl={detail.channelAvatarUrl}
-                          label={channelLabel}
-                          size="md"
-                        />
-                      </Link>
-                    ) : (
+                <div className="flex min-w-[16rem] max-w-full flex-[0_1_auto] items-center gap-3">
+                  {detail?.channelId ? (
+                    <Link
+                      href={`/channel/${encodeURIComponent(detail.channelId)}`}
+                      className="shrink-0"
+                    >
                       <ChannelAvatarCircle
-                        imageUrl={detail?.channelAvatarUrl}
+                        imageUrl={detail.channelAvatarUrl}
                         label={channelLabel}
                         size="md"
                       />
-                    )}
-                    <div className="min-w-0">
-                      {detail?.channelId ? (
-                        <Link
-                          href={`/channel/${encodeURIComponent(detail.channelId)}`}
-                          className="block truncate text-sm font-semibold text-[hsl(var(--foreground))] hover:underline"
-                        >
-                          {channelLabel}
-                        </Link>
-                      ) : (
-                        <p className="truncate text-sm font-semibold text-[hsl(var(--foreground))]">
-                          {channelLabel}
-                        </p>
-                      )}
-                      <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">
-                        {subscribersLabel ?? "Channel"}
-                      </p>
-                      {detail?.channelId ? (
-                        <div className="mt-1">
-                          <WatchChannelTags
-                            channelId={detail.channelId}
-                            isAuthenticated={isAuthed}
-                          />
-                        </div>
-                      ) : null}
-                    </div>
+                    </Link>
+                  ) : (
+                    <ChannelAvatarCircle
+                      imageUrl={detail?.channelAvatarUrl}
+                      label={channelLabel}
+                      size="md"
+                    />
+                  )}
+                  <div className="min-w-0">
                     {detail?.channelId ? (
-                      <div className="ml-auto flex shrink-0 gap-2 pl-3 sm:ml-0">
-                        {/* Favorite lives on the channel page only. */}
-                        <ChannelSubscribeButton
+                      <Link
+                        href={`/channel/${encodeURIComponent(detail.channelId)}`}
+                        className="block truncate text-sm font-semibold text-[hsl(var(--foreground))] hover:underline"
+                      >
+                        {channelLabel}
+                      </Link>
+                    ) : (
+                      <p className="truncate text-sm font-semibold text-[hsl(var(--foreground))]">
+                        {channelLabel}
+                      </p>
+                    )}
+                    <p className="truncate text-xs text-[hsl(var(--muted-foreground))]">
+                      {subscribersLabel ?? "Channel"}
+                    </p>
+                    {detail?.channelId ? (
+                      <div className="mt-1">
+                        <WatchChannelTags
                           channelId={detail.channelId}
-                          isAuthed={isAuthed}
-                          subscribeOnly
+                          isAuthenticated={isAuthed}
                         />
                       </div>
                     ) : null}
                   </div>
-                  {detail ? (
-                    <div className="ml-auto">
-                      <InteractionButtons
-                        videoId={detail.videoId}
+                  {detail?.channelId ? (
+                    <div className="ml-auto flex shrink-0 gap-2 pl-3 sm:ml-0">
+                      {/* Favorite lives on the channel page only. */}
+                      <ChannelSubscribeButton
                         channelId={detail.channelId}
-                        channelName={detail.channelName ?? undefined}
-                        title={detail.title}
-                        thumbnailUrl={poster ?? undefined}
-                        isAuthenticated={isAuthed}
-                        likeCount={detail.likeCount}
+                        isAuthed={isAuthed}
+                        subscribeOnly
                       />
                     </div>
                   ) : null}
                 </div>
-                {detail?.warning ? (
-                  <p className="text-sm text-amber-600">{detail.warning}</p>
+                {detail ? (
+                  <div className="ml-auto">
+                    <InteractionButtons
+                      videoId={detail.videoId}
+                      channelId={detail.channelId}
+                      channelName={detail.channelName ?? undefined}
+                      title={detail.title}
+                      thumbnailUrl={poster ?? undefined}
+                      isAuthenticated={isAuthed}
+                      likeCount={detail.likeCount}
+                    />
+                  </div>
                 ) : null}
               </div>
-              {/* Below lg the sidebar falls under the comments: the queue
+              {detail?.warning ? (
+                <p className="text-sm text-amber-600">{detail.warning}</p>
+              ) : null}
+            </div>
+            {/* Below lg the sidebar falls under the comments: the queue
                   sits here instead, as one line that opens the list. */}
-              {isAuthed && detail && nativePanel !== "side" ? (
+            {isAuthed && detail && nativePanel !== "side" ? (
+              <WatchQueuePanel
+                variant="bar"
+                className="lg:hidden"
+                current={{
+                  videoId: detail.videoId,
+                  title: detail.title,
+                  channelName: detail.channelName,
+                }}
+              />
+            ) : null}
+            {isAuthed && detail ? (
+              <WatchMemos
+                videoId={detail.videoId}
+                channelId={detail.channelId}
+                videoTitle={detail.title}
+                channelName={detail.channelName ?? undefined}
+              />
+            ) : null}
+            {isAuthed && detail && !isUpcoming ? (
+              <WatchTracker
+                videoId={detail.videoId}
+                channelId={detail.channelId}
+                videoTitle={detail.title}
+                channelName={detail.channelName}
+                durationSeconds={detail.durationSeconds}
+                isLive={isLive}
+              />
+            ) : null}
+
+            {detail ? (
+              <>
+                <WatchDescription
+                  videoId={detail.videoId}
+                  description={detail.description}
+                  viewsLabel={viewsLabel}
+                  publishedLabel={publishedLabel}
+                />
+                {detail.category === "Music" ? (
+                  <WatchLyricsBox videoId={detail.videoId} />
+                ) : null}
+                <WatchCommentsSection videoId={detail.videoId} />
+              </>
+            ) : null}
+          </>
+        }
+        sidebar={
+          nativePanel === "side" ? (
+            chaptersNode
+          ) : (
+            <>
+              {chaptersNode}
+              {isAuthed && detail ? (
                 <WatchQueuePanel
-                  variant="bar"
-                  className="lg:hidden"
+                  variant="box"
+                  className="hidden lg:block"
                   current={{
                     videoId: detail.videoId,
                     title: detail.title,
@@ -509,71 +601,18 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                   }}
                 />
               ) : null}
-              {isAuthed && detail ? (
-                <WatchMemos
-                  videoId={detail.videoId}
-                  channelId={detail.channelId}
-                  videoTitle={detail.title}
-                  channelName={detail.channelName ?? undefined}
-                />
-              ) : null}
-              {isAuthed && detail && !isUpcoming ? (
-                <WatchTracker
-                  videoId={detail.videoId}
-                  channelId={detail.channelId}
-                  videoTitle={detail.title}
-                  channelName={detail.channelName}
-                  durationSeconds={detail.durationSeconds}
-                  isLive={isLive}
-                />
-              ) : null}
-
-              {detail ? (
-                <>
-                  <WatchDescription
-                    videoId={detail.videoId}
-                    description={detail.description}
-                    viewsLabel={viewsLabel}
-                    publishedLabel={publishedLabel}
-                  />
-                  {detail.category === "Music" ? (
-                    <WatchLyricsBox videoId={detail.videoId} />
-                  ) : null}
-                  <WatchCommentsSection videoId={detail.videoId} />
-                </>
-              ) : null}
+              <h2 className="text-lg font-bold tracking-tight">
+                {sidebarFromFeedFallback
+                  ? "From your feed"
+                  : sidebarVideos.length > 0
+                    ? "Related"
+                    : "More to watch"}
+              </h2>
+              {relatedNode}
             </>
-          }
-          sidebar={
-            nativePanel === "side" ? (
-              chaptersNode
-            ) : (
-              <>
-                {chaptersNode}
-                {isAuthed && detail ? (
-                  <WatchQueuePanel
-                    variant="box"
-                    className="hidden lg:block"
-                    current={{
-                      videoId: detail.videoId,
-                      title: detail.title,
-                      channelName: detail.channelName,
-                    }}
-                  />
-                ) : null}
-                <h2 className="text-lg font-bold tracking-tight">
-                  {sidebarFromFeedFallback
-                    ? "From your feed"
-                    : sidebarVideos.length > 0
-                      ? "Related"
-                      : "More to watch"}
-                </h2>
-                {relatedNode}
-              </>
-            )
-          }
-        />
-      </WatchCinemaProvider>
-    </HydrationBoundary>
+          )
+        }
+      />
+    </WatchCinemaProvider>
   );
 }

@@ -366,8 +366,9 @@ function withCurrentExclusions(
 
 /**
  * Read-through cache for the merged home stream (per user, materialized in
- * SQLite). `cacheOnly` (the SSR prefetch) never computes — a cold miss returns
- * an empty stream so the client fetches it and shows its skeleton only then.
+ * SQLite). `cacheOnly` (the SSR prefetch) never computes — a cold miss fails
+ * the prefetch (no hydration) so the client fetches it and shows its skeleton
+ * only then; a cached empty or fully excluded stream is still a valid answer.
  *
  * An expired row still answers immediately while a recompute refreshes it in
  * the background: the row lives 10 min but the cache-warmer only rebuilds it
@@ -390,7 +391,10 @@ async function getHomeStream(
   const stale = cachedStream(readLatestCacheRow(db, key));
   if (opts.cacheOnly) {
     if (stale) return { stream: stale, coldStart: false };
-    return { stream: [], coldStart: true };
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "Home feed is not cached yet.",
+    });
   }
   if (stale) {
     if (!homeStreamRefreshInFlight.has(key)) {
