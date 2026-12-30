@@ -155,6 +155,12 @@ const MASTER = [
   "1080.m3u8",
   "",
 ].join("\n");
+const SECOND_MASTER = [
+  "#EXTM3U",
+  "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720",
+  "720.m3u8",
+  "",
+].join("\n");
 
 function baseProps(overrides: Record<string, unknown> = {}) {
   return {
@@ -255,6 +261,14 @@ function lastChromeQuality(): QualityModel {
   return call?.quality as QualityModel;
 }
 
+function reportMobilePicker(open: boolean) {
+  const call = [...harness.chromeCalls]
+    .reverse()
+    .find((entry) => typeof entry.onMobileMenuOpenChange === "function");
+  if (!call) throw new Error("PlayerChrome mobile-menu callback missing");
+  (call.onMobileMenuOpenChange as (open: boolean) => void)(open);
+}
+
 beforeEach(() => {
   harness.prefersNative = false;
   harness.dashCalls.length = 0;
@@ -278,7 +292,12 @@ describe("HlsVodBlock DASH failure fallback", () => {
     const mounted = await mount(baseProps({ autoplay: true }));
     expect(harness.dashError).toBeTypeOf("function");
     const video = (host?.querySelector("video") ?? null) as HTMLVideoElement;
-    setVideo(video, { currentTime: 0, paused: true, readyState: 0 });
+    setVideo(video, { currentTime: 0, paused: true, readyState: 4 });
+    // A media-element pause on a source that never started (no play intent)
+    // must not be captured as a viewer pause during fallback.
+    await React.act(async () => {
+      fire(video, "pause");
+    });
     await React.act(async () => {
       harness.dashError?.();
     });
@@ -546,5 +565,179 @@ describe("HlsVodBlock native quality baseline", () => {
     expect(picked?.src).toBe(`${SRC}&height=720`);
     expect(picked?.startAt ?? 0).toBe(0);
     expect(picked?.sourceResumePlaying).toBe(false);
+  });
+
+  it("does not record a spurious pause on a never-started source as user intent", async () => {
+    harness.prefersNative = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL) => ({
+        ok: true,
+        text: async () => MASTER,
+      })),
+    );
+    const mounted = await mount(
+      baseProps({ dash: null, qualityLock: "480p", settingsOpen: true }),
+    );
+    await flush();
+    const video = mounted.video();
+    setVideo(video, { currentTime: 0, paused: true, readyState: 4 });
+    await React.act(async () => {
+      fire(video, "pause");
+    });
+    await mounted.rerender(
+      baseProps({ dash: null, qualityLock: "720p", settingsOpen: true }),
+    );
+    const picked = harness.hlsCalls.at(-1);
+    expect(picked?.src).toBe(`${SRC}&height=720`);
+    expect(picked?.sourceResumePlaying).toBeUndefined();
+  });
+});
+
+describe("HlsVodBlock native picker discovery", () => {
+  it("treats the mobile sheet callback as picker visibility without a parent flag flip", async () => {
+    harness.prefersNative = true;
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => ({
+      ok: true,
+      text: async () => MASTER,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    await mount(
+      baseProps({ dash: null, qualityLock: "480p", settingsOpen: false }),
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    await React.act(async () => {
+      reportMobilePicker(true);
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      new Set(
+        harness.hlsCalls
+          .map((call) => call.src)
+          .filter((src) => src.includes("master.m3u8")),
+      ),
+    ).toEqual(new Set([`${SRC}&height=480`]));
+    await React.act(async () => {
+      reportMobilePicker(false);
+    });
+    await flush();
+    await React.act(async () => {
+      reportMobilePicker(true);
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries after a failed master probe and caches only a usable master", async () => {
+    harness.prefersNative = true;
+    const responses = [
+      { ok: false, text: async () => "" },
+      { ok: true, text: async () => MASTER },
+    ];
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => {
+      return responses.shift() ?? { ok: true, text: async () => MASTER };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await mount(
+      baseProps({ dash: null, qualityLock: "480p", settingsOpen: false }),
+    );
+    await React.act(async () => {
+      reportMobilePicker(true);
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(lastChromeQuality().kind).toBe("none");
+    await React.act(async () => {
+      reportMobilePicker(false);
+    });
+    await flush();
+    await React.act(async () => {
+      reportMobilePicker(true);
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const menu = lastChromeQuality();
+    expect(menu.kind).toBe("progressive");
+    if (menu.kind === "progressive") {
+      expect(menu.items.map((item) => item.label)).toEqual([
+        "Auto",
+        "360p",
+        "720p",
+        "1080p",
+        "Best available",
+      ]);
+    }
+    await React.act(async () => {
+      reportMobilePicker(false);
+    });
+    await flush();
+    await React.act(async () => {
+      reportMobilePicker(true);
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores an older master response after the media key/source changes", async () => {
+    harness.prefersNative = true;
+    const pending = new Map<
+      string,
+      (res: { ok: boolean; text: () => Promise<string> }) => void
+    >();
+    const fetchMock = vi.fn(
+      (input: RequestInfo | URL) =>
+        new Promise<{ ok: boolean; text: () => Promise<string> }>((resolve) => {
+          pending.set(String(input), resolve);
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const srcB = "/media/v/aaaaaaaaaaa/master.m3u8?exp=1&sig=s";
+    const mounted = await mount(
+      baseProps({
+        src: SRC,
+        reactKey: SRC,
+        dash: null,
+        qualityLock: "480p",
+        settingsOpen: true,
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await mounted.rerender(
+      baseProps({
+        src: srcB,
+        reactKey: srcB,
+        dash: null,
+        qualityLock: "480p",
+        settingsOpen: true,
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await React.act(async () => {
+      pending.get(SRC)?.({ ok: true, text: async () => MASTER });
+      await Promise.resolve();
+    });
+    await flush();
+    // The old video's variant list must not populate the new media key.
+    expect(lastChromeQuality().kind).toBe("none");
+    await React.act(async () => {
+      pending.get(srcB)?.({ ok: true, text: async () => SECOND_MASTER });
+      await Promise.resolve();
+    });
+    await flush();
+    const menu = lastChromeQuality();
+    expect(menu.kind).toBe("progressive");
+    if (menu.kind === "progressive") {
+      expect(menu.items.map((item) => item.label)).toEqual([
+        "Auto",
+        "720p",
+        "Best available",
+      ]);
+    }
+    expect(
+      harness.hlsCalls
+        .filter((call) => call.src.includes("/media/v/aaaaaaaaaaa/"))
+        .every((call) => call.src.includes("height=480")),
+    ).toBe(true);
   });
 });

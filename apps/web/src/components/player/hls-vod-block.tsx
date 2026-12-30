@@ -199,6 +199,8 @@ export function HlsVodBlock({
   const [sessionQualityOverride, setSessionQualityOverride] = useState<
     string | null
   >(null);
+  const [mobilePickerOpen, setMobilePickerOpen] = useState(false);
+  const pickerVisible = settingsOpen || mobilePickerOpen;
   // A new video (or a new account lock) starts from the baseline again; an
   // in-player pick lives only for this video and never writes settings/storage.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new video or account baseline.
@@ -207,41 +209,58 @@ export function HlsVodBlock({
   }, [reactKey, qualityLock]);
 
   const masterLoadedForRef = useRef<string | null>(null);
-  // Variant rows belong to this video; never carry them across media keys.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new media key.
+  const masterRequestRef = useRef(0);
+  const probeIdentity = `${reactKey}\0${src}`;
+  const latestProbeIdentityRef = useRef(probeIdentity);
+  latestProbeIdentityRef.current = probeIdentity;
+  // Variant rows belong to this video/source; never carry them across media
+  // keys, and treat a failed/empty probe as retryable on the next open.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on a new media key/source.
   useEffect(() => {
     masterLoadedForRef.current = null;
     setMasterVariants([]);
-  }, [reactKey]);
+  }, [reactKey, src]);
 
   // The unfiltered signed master lists every variant this video offers (the
   // playback URL itself may be filtered by `height`/`maxHeight`). Public media
   // route, no auth or cookies needed. Only read it when the settings picker
-  // opens: startup must not make a second manifest request (and playback does
-  // not depend on the result — the baseline URL is already fixed).
+  // (desktop menu or mobile sheet) opens: startup must not make a second
+  // manifest request (and playback does not depend on the result — the
+  // baseline URL is already fixed).
   useEffect(() => {
     if (
       !noLevelHls ||
       !src ||
-      !settingsOpen ||
-      masterLoadedForRef.current === src
+      !pickerVisible ||
+      masterLoadedForRef.current === probeIdentity
     )
       return;
     const controller = new AbortController();
+    const identity = probeIdentity;
+    const request = ++masterRequestRef.current;
     void fetch(stripQualityParams(src), {
       credentials: "omit",
       signal: controller.signal,
     })
-      .then((res) => (res.ok ? res.text() : ""))
-      .then((text) => {
-        if (!controller.signal.aborted) {
-          masterLoadedForRef.current = src;
-          setMasterVariants(parseHlsMasterVariants(text));
-        }
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const variants = parseHlsMasterVariants(await res.text());
+        return variants.length > 0 ? variants : null;
+      })
+      .then((variants) => {
+        if (
+          !variants ||
+          controller.signal.aborted ||
+          latestProbeIdentityRef.current !== identity ||
+          masterRequestRef.current !== request
+        )
+          return;
+        masterLoadedForRef.current = identity;
+        setMasterVariants(variants);
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [noLevelHls, src, settingsOpen]);
+  }, [noLevelHls, src, pickerVisible, probeIdentity]);
 
   // Intrinsic decoded size: the real resolution playing now, used to label the
   // root Quality row and to degrade gracefully when the master can't be read.
@@ -759,6 +778,7 @@ export function HlsVodBlock({
         captions={captionModel}
         settingsOpen={settingsOpen}
         onSettingsOpenChange={onSettingsOpenChange}
+        onMobileMenuOpenChange={setMobilePickerOpen}
         cinemaMode={cinemaMode}
         onExitCinema={onExitCinema}
         onToggleCinema={onToggleCinema}

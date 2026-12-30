@@ -89,7 +89,9 @@ export function captureSourceResume(args: {
   if (intent === null && !started && v.paused) {
     return { previous: args.current, pending: null };
   }
-  const playing = intent ?? (!v.paused && !v.ended);
+  // An ended source must not replay itself on a swap just because the last
+  // play event was still latched as intent.
+  const playing = v.ended ? false : (intent ?? !v.paused);
   return {
     previous: args.current,
     pending: {

@@ -84,6 +84,18 @@ describe("captureSourceResume", () => {
     });
   });
 
+  it("does not replay an ended source even when play intent is still latched", () => {
+    const first = hlsOnly("https://media.test/a.m3u8");
+    const second = hlsOnly("https://media.test/b.m3u8");
+    const result = captureSourceResume({
+      previous: first,
+      current: second,
+      video: { ...media(120, true, true), started: true, intentPlaying: true },
+      pending: null,
+    });
+    expect(result.pending?.playing).toBe(false);
+  });
+
   it("preserves a manual play intent made before playback started", () => {
     const first = dashSource("https://media.test/manifest.mpd");
     const second = hlsOnly("https://media.test/master.m3u8");

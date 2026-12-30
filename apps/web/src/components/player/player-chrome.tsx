@@ -122,7 +122,11 @@ export function PlayerChrome({
   isLive = false,
   castsItself = false,
   castSrc,
-}: ChromeProps) {
+  onMobileMenuOpenChange,
+}: ChromeProps & {
+  /** Reports the mobile settings sheet (the touch/mobile picker) opening/closing. */
+  onMobileMenuOpenChange?: (open: boolean) => void;
+}) {
   // OwnTube TV apps are listed for a signed-in viewer on the full player only.
   const tvsEnabled = useActiveViewerIsAuthed() && !shortsMode && !miniMode;
   // The OwnTube TV this video was just sent to, while it stays paused here.
@@ -154,6 +158,10 @@ export function PlayerChrome({
     x: number;
     y: number;
   } | null>(null);
+  const mobileMenuVisible = mobileMenuOpen && !miniMode && !shortsMode;
+  useEffect(() => {
+    onMobileMenuOpenChange?.(mobileMenuVisible);
+  }, [onMobileMenuOpenChange, mobileMenuVisible]);
   const settingsMenuOpen = settingsOpen && !shortsMode;
   // Player shortcuts stand down while any menu or the touch sheet is open;
   // the controls also stay visible so the settings trigger stays reachable.
