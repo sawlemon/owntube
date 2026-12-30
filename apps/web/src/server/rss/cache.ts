@@ -14,7 +14,6 @@ import {
   nowUnix,
   readFreshCacheRow,
   readLatestCacheRow,
-  readRecentCacheRow,
   registerInFlight,
   writeCache,
 } from "@/server/cache/video-cache";
@@ -416,28 +415,47 @@ export async function refreshChannelRss(
   return task;
 }
 
+export type CachedRssEntries = {
+  entries: RssEntry[];
+  /** True when the row is still fresh by the poll/WebSub rules. */
+  fresh: boolean;
+};
+
 /**
- * Channel uploads RSS entries, SQLite-first: fresh row → return; recently
- * stale row → return immediately and revalidate in the background; no recent
- * row (never-seen or long-unvisited channel) → block on the live fetch, which
- * falls back to the old row if upstream fails.
+ * The channel's cached uploads RSS entries (fresh, or any earlier row), without
+ * fetching upstream. `null` means no usable cached row exists (never cached or
+ * unparseable).
+ */
+export function readCachedChannelRssEntries(
+  db: AppDb,
+  channelId: string,
+): CachedRssEntries | null {
+  const fresh = readFreshRssRow(db, channelId);
+  if (fresh) {
+    const entries = parseRssRow(fresh.payloadJson);
+    if (entries) return { entries, fresh: true };
+  }
+  const latest = readLatestCacheRow(db, rssCacheKey(channelId));
+  if (!latest) return null;
+  const entries = parseRssRow(latest.payloadJson);
+  return entries ? { entries, fresh: false } : null;
+}
+
+/**
+ * Channel uploads RSS entries, SQLite-first: fresh row → return; any stale
+ * row → return immediately and revalidate in the background (paced queue and
+ * backoff stay in `refreshChannelRss`); no usable cached row (never-seen or
+ * unparseable) → block on the live fetch, which falls back to the old row if
+ * upstream fails.
  */
 export async function getChannelRssEntries(
   db: AppDb,
   channelId: string,
 ): Promise<RssEntry[]> {
-  const key = rssCacheKey(channelId);
-  const fresh = readFreshRssRow(db, channelId);
-  if (fresh) {
-    const entries = parseRssRow(fresh.payloadJson);
-    if (entries) return entries;
-  }
-  const stale = readRecentCacheRow(db, key);
+  const cached = readCachedChannelRssEntries(db, channelId);
+  if (cached?.fresh) return cached.entries;
   const task = refreshChannelRss(db, channelId);
-  if (stale) {
-    const entries = parseRssRow(stale.payloadJson);
-    if (entries) return entries;
-  }
+  if (cached) return cached.entries;
   return task;
 }
 
@@ -524,19 +542,51 @@ export async function refreshLongFormWindow(
   return task;
 }
 
+export type CachedLongFormWindow = {
+  /** `null` is a cached negative ("missing" playlist) answer. */
+  window: LongFormWindow | null;
+  /** True when the row is still fresh by the poll/WebSub/long-form rules. */
+  fresh: boolean;
+};
+
+/**
+ * The channel's cached long-form window (fresh, or any earlier row), without
+ * fetching upstream. `null` means no usable cached row exists.
+ */
+export function readCachedLongFormWindow(
+  db: AppDb,
+  channelId: string,
+): CachedLongFormWindow | null {
+  const fresh = readFreshLongFormRow(db, channelId);
+  if (fresh) {
+    return { window: parseLongFormRow(fresh.payloadJson), fresh: true };
+  }
+  const latest = readLatestCacheRow(db, longFormCacheKey(channelId));
+  if (!latest) return null;
+  return { window: parseLongFormRow(latest.payloadJson), fresh: false };
+}
+
 /** One channel's long-form window, serve-stale-and-revalidate (see module doc). */
 export async function getLongFormWindow(
   db: AppDb,
   channelId: string,
 ): Promise<LongFormWindow | null> {
-  const key = longFormCacheKey(channelId);
-  const fresh = readFreshLongFormRow(db, channelId);
-  if (fresh) return parseLongFormRow(fresh.payloadJson);
-  const stale = readRecentCacheRow(db, key);
+  const cached = readCachedLongFormWindow(db, channelId);
+  if (cached?.fresh) return cached.window;
   const task = refreshLongFormWindow(db, channelId);
-  if (stale) return parseLongFormRow(stale.payloadJson);
+  if (cached) return cached.window;
   return task;
 }
+
+export type GetLongFormWindowsOptions = {
+  /**
+   * Strictly cache-only (SSR prefetch): never wait on live RSS reads. Cached
+   * rows (fresh or stale) answer immediately and stale useful rows revalidate
+   * in the background; a channel with no cached row is omitted so the
+   * caller's existing Shorts heuristic fallback applies.
+   */
+  cacheOnly?: boolean;
+};
 
 /**
  * Cached long-form windows for distinct channels. Same result contract as
@@ -545,6 +595,7 @@ export async function getLongFormWindow(
 export async function getLongFormWindows(
   db: AppDb,
   channelIds: readonly (string | undefined)[],
+  opts: GetLongFormWindowsOptions = {},
 ): Promise<Map<string, LongFormWindow>> {
   const unique = [
     ...new Set(
@@ -555,7 +606,15 @@ export async function getLongFormWindows(
   ];
   const out = new Map<string, LongFormWindow>();
   const results = await Promise.all(
-    unique.map(async (c) => [c, await getLongFormWindow(db, c)] as const),
+    unique.map(async (c) => {
+      if (!opts.cacheOnly) {
+        return [c, await getLongFormWindow(db, c)] as const;
+      }
+      const cached = readCachedLongFormWindow(db, c);
+      if (!cached) return [c, null] as const;
+      if (!cached.fresh) void refreshLongFormWindow(db, c);
+      return [c, cached.window] as const;
+    }),
   );
   for (const [c, window] of results) {
     if (window) out.set(c, window);

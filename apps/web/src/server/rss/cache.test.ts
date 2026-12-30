@@ -5,6 +5,7 @@ import {
   clearRssInFlight,
   getChannelRssEntries,
   getLongFormWindow,
+  getLongFormWindows,
   isChannelRssFresh,
   isLongFormWindowFresh,
   refreshChannelRss,
@@ -97,17 +98,83 @@ describe("rss cache", () => {
     sqlite.close();
   });
 
-  it("blocks on the live fetch when the only row is months old", async () => {
+  it("serves a months-old row before the live refresh resolves, then refreshes it", async () => {
     const { db, sqlite } = createTestDb();
     stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
     await refreshChannelRss(db, CHANNEL);
 
     db.update(videoCache).set({ expiresAt: 1, fetchedAt: 1 }).run();
     clearRssInFlight();
-    stubFetchXml([rssXml("vid00000002", "2026-07-02T00:00:00Z")]);
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchFn = vi.fn(() => gate);
+    vi.stubGlobal("fetch", fetchFn);
 
     const served = await getChannelRssEntries(db, CHANNEL);
-    expect(served[0]?.videoId).toBe("vid00000002");
+    expect(served[0]?.videoId).toBe("vid00000001");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    release(
+      new Response(rssXml("vid00000002", "2026-07-02T00:00:00Z"), {
+        status: 200,
+      }),
+    );
+    await vi.waitFor(async () => {
+      const after = await getChannelRssEntries(db, CHANNEL);
+      expect(after[0]?.videoId).toBe("vid00000002");
+    });
+    sqlite.close();
+  });
+
+  it("serves a months-old long-form window before the live refresh resolves, then refreshes it", async () => {
+    const { db, sqlite } = createTestDb();
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    await refreshLongFormWindow(db, CHANNEL);
+
+    db.update(videoCache).set({ expiresAt: 1, fetchedAt: 1 }).run();
+    clearRssInFlight();
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchFn = vi.fn(() => gate);
+    vi.stubGlobal("fetch", fetchFn);
+
+    const served = await getLongFormWindow(db, CHANNEL);
+    expect(served?.ids.has("vid00000001")).toBe(true);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    release(
+      new Response(rssXml("vid00000002", "2026-07-02T00:00:00Z"), {
+        status: 200,
+      }),
+    );
+    await vi.waitFor(async () => {
+      const after = await getLongFormWindow(db, CHANNEL);
+      expect(after?.ids.has("vid00000002")).toBe(true);
+    });
+    sqlite.close();
+  });
+
+  it("strict cache-only reads omit a cold long-form channel without live I/O", async () => {
+    const { db, sqlite } = createTestDb();
+    const OTHER = "UCzzzzzzzzzzzzzzzzzzzzzz";
+    stubFetchXml([rssXml("vid00000001", "2026-07-01T00:00:00Z")]);
+    await refreshLongFormWindow(db, CHANNEL);
+    clearRssInFlight();
+    const fetchFn = vi.fn(() => {
+      throw new Error("cache-only read must not fetch");
+    });
+    vi.stubGlobal("fetch", fetchFn);
+
+    const windows = await getLongFormWindows(db, [CHANNEL, OTHER], {
+      cacheOnly: true,
+    });
+    expect(windows.get(CHANNEL)?.ids.has("vid00000001")).toBe(true);
+    expect(windows.has(OTHER)).toBe(false);
+    expect(fetchFn).not.toHaveBeenCalled();
     sqlite.close();
   });
 

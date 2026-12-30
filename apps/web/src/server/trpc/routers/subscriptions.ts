@@ -21,7 +21,13 @@ import { interactions, subscriptions, watchHistory } from "@/server/db/schema";
 import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
 import { removeWatchedFromQueue } from "@/server/queue/remove-watched";
-import { getChannelRssEntries, getLongFormWindows } from "@/server/rss/cache";
+import {
+  getChannelRssEntries,
+  getLongFormWindows,
+  type RssEntry,
+  readCachedChannelRssEntries,
+  refreshChannelRss,
+} from "@/server/rss/cache";
 import { getUserSettings } from "@/server/settings/profile";
 import {
   memoMergedPage,
@@ -221,9 +227,37 @@ const MAX_MERGE_CURSOR_OFFSET = 10_000;
 const MAX_SORT_PICKS = 50_000;
 const RSS_SEED_MAX_CHANNELS = 250;
 
+/**
+ * Strict cache-only RSS read for SSR prefetch: every channel must already have
+ * a usable cached row, otherwise the snapshot would be incomplete, so fail the
+ * prefetch (no hydration) and let the client query fetch normally. Usable stale
+ * rows revalidate in the background through the existing paced queue.
+ */
+function requireCachedRssEntries(
+  db: AppDb,
+  channelIds: readonly string[],
+): Map<string, RssEntry[]> {
+  const cached = channelIds.map((channelId) => ({
+    channelId,
+    hit: readCachedChannelRssEntries(db, channelId),
+  }));
+  const missing = cached.find(({ hit }) => hit === null);
+  if (missing) {
+    throw new CatalogNotCachedError(`RSS not cached for ${missing.channelId}`);
+  }
+  const out = new Map<string, RssEntry[]>();
+  for (const { channelId, hit } of cached) {
+    if (!hit) continue;
+    if (!hit.fresh) void refreshChannelRss(db, channelId);
+    out.set(channelId, hit.entries);
+  }
+  return out;
+}
+
 async function patchVisibleVideosWithRssDates(
   db: AppDb,
   videos: UnifiedVideo[],
+  opts: { cacheOnly?: boolean } = {},
 ): Promise<UnifiedVideo[]> {
   const channelIds = Array.from(
     new Set(
@@ -238,9 +272,12 @@ async function patchVisibleVideosWithRssDates(
     string,
     { publishedAt: number; channelName?: string }
   >();
-  const all = await Promise.all(
-    channelIds.map((c) => getChannelRssEntries(db, c)),
-  );
+  const cached = opts.cacheOnly
+    ? requireCachedRssEntries(db, channelIds)
+    : null;
+  const all = cached
+    ? channelIds.map((c) => cached.get(c) ?? [])
+    : await Promise.all(channelIds.map((c) => getChannelRssEntries(db, c)));
   for (const list of all) {
     for (const item of list) {
       if (
@@ -457,6 +494,7 @@ async function collectSortedFeedPage(
   channelIds: string[],
   offset: number,
   limit: number,
+  opts: { cacheOnly?: boolean } = {},
 ): Promise<{ videos: UnifiedVideo[]; exhausted: boolean }> {
   const buffers: ChannelBuffer[] = channelIds.map((channelId) => ({
     channelId,
@@ -484,9 +522,18 @@ async function collectSortedFeedPage(
     // on every page beyond the first — the RSS pool most channels barely
     // touch on page 1 covers several more pages for free).
     const seedTargets = buffers.slice(0, RSS_SEED_MAX_CHANNELS);
-    const rssEntries = await Promise.all(
-      seedTargets.map((b) => getChannelRssEntries(db, b.channelId)),
-    );
+    let rssEntries: RssEntry[][];
+    if (opts.cacheOnly) {
+      const cached = requireCachedRssEntries(
+        db,
+        seedTargets.map((b) => b.channelId),
+      );
+      rssEntries = seedTargets.map((b) => cached.get(b.channelId) ?? []);
+    } else {
+      rssEntries = await Promise.all(
+        seedTargets.map((b) => getChannelRssEntries(db, b.channelId)),
+      );
+    }
     for (let i = 0; i < seedTargets.length; i++) {
       const channelEntries = rssEntries[i] ?? [];
       if (channelEntries.length === 0) continue;
@@ -514,7 +561,7 @@ async function collectSortedFeedPage(
         appendNextPageIfNeeded(
           b,
           rssPublishedByChannel.get(b.channelId),
-          offset > 0,
+          opts.cacheOnly ? false : offset > 0,
         ),
       ),
     );
@@ -624,11 +671,13 @@ async function refreshChannelPageCache(
 async function stripShortsFromSubscriptionFeed(
   db: AppDb,
   videos: UnifiedVideo[],
+  opts: { cacheOnly?: boolean } = {},
 ): Promise<UnifiedVideo[]> {
   if (videos.length === 0) return videos;
   const windows = await getLongFormWindows(
     db,
     videos.map((v) => v.channelId),
+    { cacheOnly: opts.cacheOnly },
   );
   return videos.filter((v) => !isSubscriptionShort(v, windows));
 }
@@ -1074,6 +1123,7 @@ export const subscriptionsRouter = router({
     .query(async ({ ctx, input }) => {
       void input.direction;
       void input.refreshToken;
+      const cacheOnly = ctx.prefetchCacheOnly === true;
       const limit = input.limit;
       const offset = decodeMergedFeedCursor(input.cursor);
       reconcileSubscriptionChannelIdsForUser(ctx.db, ctx.userId);
@@ -1103,11 +1153,15 @@ export const subscriptionsRouter = router({
       // the merge from the start, and the TV asks for the same ones often.
       const { videos, exhausted } = await memoMergedPage(
         mergedPageKey(channelIds, offset, limit),
-        () => collectSortedFeedPage(ctx.db, channelIds, offset, limit),
+        () =>
+          collectSortedFeedPage(ctx.db, channelIds, offset, limit, {
+            cacheOnly,
+          }),
       );
       const patchedVideos = await patchVisibleVideosWithRssDates(
         ctx.db,
         videos,
+        { cacheOnly },
       );
       const nowSec = Math.floor(Date.now() / 1000);
       const sortedPatchedVideos = [...patchedVideos].sort((a, b) =>
@@ -1122,7 +1176,9 @@ export const subscriptionsRouter = router({
       const settings = getUserSettings(ctx.db, ctx.userId);
       const visibleVideos =
         (input.hideShorts ?? settings.hideShortsInSubscriptions)
-          ? await stripShortsFromSubscriptionFeed(ctx.db, withDurations)
+          ? await stripShortsFromSubscriptionFeed(ctx.db, withDurations, {
+              cacheOnly,
+            })
           : withDurations;
       const candidateVideoIds = visibleVideos.map((v) => v.videoId);
       const ignoredRows =

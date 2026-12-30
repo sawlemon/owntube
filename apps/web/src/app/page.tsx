@@ -26,9 +26,11 @@ type Helpers = ReturnType<typeof createServerSideHelpers<typeof appRouter>>;
 /**
  * Prefetch a block's first page with the *exact* input its client query uses
  * (shared derivation helpers keep the keys in sync), so react-query hydrates it
- * and the block paints without a skeleton. Every home query is either a DB read
- * or already cache-only, so these never block SSR on upstream. Unknown types
- * fall through — the client just fetches them as before (no regression).
+ * and the block paints without a skeleton. Only DB reads and cache-only
+ * queries are prefetched: a cold subscription cache misses the prefetch (so
+ * the client query still runs), and live-only blocks such as Explore fall
+ * through to their client fetch instead of holding every shelf behind
+ * upstream I/O. Unknown types fall through as before (no regression).
  */
 function prefetchBlock(
   helpers: Helpers,
@@ -65,8 +67,8 @@ function prefetchBlock(
         pageSize: Math.min(48, Math.max(12, blockFetchCount(block))),
         view,
       });
-    case "explore":
-      return helpers.live.list.prefetch({ limit: 60 });
+    // Explore reads YouTube's live list from the gateway; it loads in its own
+    // client query instead of delaying the whole home SSR behind live I/O.
     default:
       return Promise.resolve();
   }
@@ -105,9 +107,15 @@ export default async function HomePage() {
     ...blocks.map((b) => prefetchBlock(helpers, b, region, feedView)),
   ]);
 
+  // Only successful prefetches hydrate; a skipped/failed block (e.g. a cold
+  // subscription cache) stays unhydrated so its client query loads it normally.
+  const dehydratedState = helpers.dehydrate({
+    shouldDehydrateQuery: (query) => query.state.status === "success",
+  });
+
   return (
     <main className="ot-page">
-      <HydrationBoundary state={helpers.dehydrate()}>
+      <HydrationBoundary state={dehydratedState}>
         {/* Below md the topbar has no room: the mode switch leads the page. */}
         <HomeModeSwitch labels className="mb-4 md:hidden" />
         <HomeBlocksClient initialBlocks={blocks} feedView={feedView} />
