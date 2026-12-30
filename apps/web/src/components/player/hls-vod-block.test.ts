@@ -146,8 +146,8 @@ vi.mock("@/lib/shorts-audio-pref", () => ({
 import { HlsVodBlock } from "@/components/player/hls-vod-block";
 import type { QualityModel } from "@/components/player/player-quality";
 
-const SRC = "/media/v/dQw4w9WgXcQ/master.m3u8?exp=1&sig=s";
-const DASH = "/media/v/dQw4w9WgXcQ/manifest.mpd?exp=1&sig=s";
+const SRC = "/media/v/SyntheticA1/master.m3u8?exp=1&sig=s";
+const DASH = "/media/v/SyntheticA1/manifest.mpd?exp=1&sig=s";
 const MASTER = [
   "#EXTM3U",
   "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360",

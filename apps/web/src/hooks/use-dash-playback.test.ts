@@ -12,7 +12,7 @@ vi.hoisted(() => {
 });
 
 const SRC =
-  "http://localhost/media/v/dQw4w9WgXcQ/manifest.mpd?exp=1&sig=synthetic";
+  "http://localhost/media/v/SyntheticA1/manifest.mpd?exp=1&sig=synthetic";
 
 type FakeResponse = {
   status: number;

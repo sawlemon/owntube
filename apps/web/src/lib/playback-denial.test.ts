@@ -7,7 +7,7 @@ import {
 const dashManifestError = (status: number | undefined, body: unknown) => ({
   code: 25,
   message:
-    "http://localhost/media/v/dQw4w9WgXcQ/manifest.mpd?exp=1&sig=secret is not available",
+    "http://localhost/media/v/SyntheticA1/manifest.mpd?exp=1&sig=secret is not available",
   data: {
     request: { type: "MPD" },
     response: { status, data: body },

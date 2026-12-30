@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { PlaybackFailure } from "@/components/player/playback-failure";
 
-const VIDEO_ID = "dQw4w9WgXcQ";
+const VIDEO_ID = "SyntheticA1";
 
 describe("PlaybackFailure", () => {
   it("keeps the generic failure copy and hides the official link unless allowed", () => {
@@ -16,7 +16,7 @@ describe("PlaybackFailure", () => {
     );
 
     expect(markup).toContain("OwnTube couldn&#x27;t load this stream.");
-    expect(markup).toContain('href="/kids/watch?v=dQw4w9WgXcQ&amp;t=42"');
+    expect(markup).toContain('href="/kids/watch?v=SyntheticA1&amp;t=42"');
     expect(markup).not.toContain("youtube.com");
     expect(markup).not.toContain("rate-limiting");
     expect(markup).not.toContain("refusing");
@@ -34,9 +34,9 @@ describe("PlaybackFailure", () => {
     expect(blocked).toContain(
       "YouTube is refusing OwnTube right now. Try again in a while.",
     );
-    expect(blocked).toContain('href="/watch?v=dQw4w9WgXcQ&amp;t=42"');
+    expect(blocked).toContain('href="/watch?v=SyntheticA1&amp;t=42"');
     expect(blocked).toContain(
-      'href="https://www.youtube.com/watch?v=dQw4w9WgXcQ&amp;t=42"',
+      'href="https://www.youtube.com/watch?v=SyntheticA1&amp;t=42"',
     );
     expect(blocked).toContain("Watch on YouTube");
 
@@ -51,7 +51,7 @@ describe("PlaybackFailure", () => {
       "YouTube is rate-limiting OwnTube right now. Try again in a while.",
     );
     expect(rateLimited).toContain(
-      'href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"',
+      'href="https://www.youtube.com/watch?v=SyntheticA1"',
     );
     expect(rateLimited).not.toBe(blocked);
   });
