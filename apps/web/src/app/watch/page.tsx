@@ -5,6 +5,7 @@ import { unstable_noStore as noStore } from "next/cache";
 import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import superjson from "superjson";
 import { ChannelSubscribeButton } from "@/components/channel/channel-subscribe-button";
 import { InteractionButtons } from "@/components/player/interaction-buttons";
@@ -42,14 +43,16 @@ import {
 } from "@/lib/watch-playback";
 import { watchUpNext } from "@/lib/watch-up-next";
 import { readWatchParams, type WatchParams } from "@/lib/youtube-url";
-import { watchHref } from "@/lib/yt-routes";
+import { watchHref, youtubeWatchHref } from "@/lib/yt-routes";
 import { auth } from "@/server/auth";
 import { fetchLiveVideos, fetchVideoDetail } from "@/server/catalog";
 import type { UnifiedVideo, VideoDetail } from "@/server/catalog/types";
 import { videoDetailInputSchema } from "@/server/catalog/types";
 import { getDb } from "@/server/db/client";
+import { RateLimitExceededError } from "@/server/errors/rate-limit-exceeded";
 import { UpstreamAgeRestrictedError } from "@/server/errors/upstream-age-restricted";
 import { UpstreamLiveUpcomingError } from "@/server/errors/upstream-live-upcoming";
+import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
 import { UpstreamVideoUnavailableError } from "@/server/errors/upstream-video-unavailable";
 import {
   getWatchResumeSeconds,
@@ -67,6 +70,35 @@ import { appRouter } from "@/server/trpc/root";
 type WatchPageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+const SIDEBAR_FALLBACK_TIMEOUT_MS = 3_000;
+
+// One request-scoped read shared by generateMetadata and WatchPage, keyed by
+// the primitive video id. Next renders metadata and the page in one React
+// request cache, so metadata gets the title from the page's normal-priority
+// detail read instead of starting a separate background read that the page
+// would join in flight.
+const getWatchVideoDetail = cache(
+  (videoId: string): Promise<VideoDetail> => fetchVideoDetail({ videoId }),
+);
+
+/** The feed fallback is optional: never let a slow or failing feed keep the video page/player from rendering. */
+async function optionalSidebarVideos(
+  load: () => Promise<UnifiedVideo[]>,
+): Promise<UnifiedVideo[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      load().catch(() => []),
+      new Promise<UnifiedVideo[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), SIDEBAR_FALLBACK_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /**
  * YouTube-canonical: the video id lives in `?v=`, the start time in `?t=` (or
@@ -91,9 +123,7 @@ export async function generateMetadata({
   if (!videoId) return { title: "Video" };
   const input = videoDetailInputSchema.parse({ videoId });
   try {
-    // The page's own detail read is the interactive one; the metadata title is
-    // auxiliary, so it must not queue ahead of a viewer's player ask.
-    const detail = await fetchVideoDetail(input, { priority: "background" });
+    const detail = await getWatchVideoDetail(input.videoId);
     return { title: detail.title };
   } catch (error) {
     if (error instanceof UpstreamLiveUpcomingError) {
@@ -136,8 +166,12 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
   let upcomingLive: UpstreamLiveUpcomingError | null = null;
   let ageRestricted: UpstreamAgeRestrictedError | null = null;
   let unavailable: UpstreamVideoUnavailableError | null = null;
+  let upstreamBlocked:
+    | UpstreamUnavailableError
+    | RateLimitExceededError
+    | null = null;
   try {
-    detail = await fetchVideoDetail(input);
+    detail = await getWatchVideoDetail(input.videoId);
   } catch (error) {
     if (error instanceof UpstreamLiveUpcomingError) {
       upcomingLive = error;
@@ -145,6 +179,14 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       ageRestricted = error;
     } else if (error instanceof UpstreamVideoUnavailableError) {
       unavailable = error;
+    } else if (
+      (error instanceof UpstreamUnavailableError && error.kind === "refusal") ||
+      error instanceof RateLimitExceededError
+    ) {
+      // An explicit upstream refusal (bot check, rate limit) is not a
+      // transport outage: render it here so the error boundary does not
+      // automatically re-ask the refused request.
+      upstreamBlocked = error;
     } else {
       throw error;
     }
@@ -184,16 +226,18 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
   ).slice(0, 20);
 
   let sidebarFromFeedFallback = false;
-  if (sidebarVideos.length === 0) {
-    const feedVideosRaw = isAuthed
-      ? (
-          await getRecommendations(db, userId, {
-            page: 1,
-            pageSize: 28,
-            region: feedRegion,
-          })
-        ).videos
-      : (await fetchLiveVideos({ limit: 28 })).videos;
+  if (!upstreamBlocked && sidebarVideos.length === 0) {
+    const feedVideosRaw = await optionalSidebarVideos(async () =>
+      isAuthed
+        ? (
+            await getRecommendations(db, userId, {
+              page: 1,
+              pageSize: 28,
+              region: feedRegion,
+            })
+          ).videos
+        : (await fetchLiveVideos({ limit: 28 })).videos,
+    );
     sidebarVideos = feedVideosRaw
       .filter((v) => v.videoId !== videoId)
       .slice(0, 20);
@@ -252,7 +296,14 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       ? "Age-restricted video"
       : unavailable
         ? "Video unavailable"
-        : "Live stream");
+        : upstreamBlocked
+          ? "Blocked by YouTube"
+          : "Live stream");
+  const youtubeWatchUrl = youtubeWatchHref(videoId, { t: startAtSeconds });
+  const upstreamBlockedMessage =
+    upstreamBlocked instanceof RateLimitExceededError
+      ? "YouTube is rate-limiting OwnTube right now. Try again in a while."
+      : upstreamBlocked?.message;
   const upcomingMessage =
     upcomingLive?.message ??
     "This live stream has not started yet. Check back when it goes live.";
@@ -350,6 +401,16 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
               <WatchVideoUnavailable
                 title={pageTitle}
                 message={unavailable.reason}
+                watchHref={youtubeWatchUrl}
+              />
+            ) : upstreamBlocked ? (
+              <WatchVideoUnavailable
+                title={pageTitle}
+                message={
+                  upstreamBlockedMessage ?? "YouTube blocked this request."
+                }
+                watchHref={youtubeWatchUrl}
+                blocked
               />
             ) : videoPayload && detail ? (
               <WatchPlayerMount

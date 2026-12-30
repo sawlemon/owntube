@@ -6,7 +6,7 @@ import {
   videoDetailSchema,
   videoSummarySchema,
 } from "@owntube/contracts/model";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Log, YTNodes } from "youtubei.js";
 import { createCorpusContext } from "../fixtures/context.ts";
 import { createReplayFetch } from "../fixtures/replay-fetch.ts";
@@ -21,6 +21,7 @@ import {
 } from "./catalog.ts";
 
 beforeAll(() => Log.setLevel(Log.Level.NONE));
+afterEach(() => vi.useRealTimers());
 
 describe("optional video metadata", () => {
   it("returns undefined without waiting for a slow request", async () => {
@@ -45,6 +46,10 @@ interface ReplayOptions {
   player?: RawPlayerResponse;
   /** Receives every fetch URL made after the replay context is created. */
   fetchUrls?: string[];
+  /** How `/next` answers after setup: recorded normally, hang forever, or reject. */
+  next?: "replay" | "hang" | "reject";
+  /** Runs once `/next` has actually been requested. */
+  onNextStarted?: () => void;
   onPlayer?: (
     videoId: string,
     priority: "interactive" | "background" | undefined,
@@ -58,18 +63,29 @@ async function replayed(
 ): Promise<Catalog> {
   const fixture = await readFixture(id);
   const inner = createReplayFetch(fixture.exchanges);
-  const fetch: typeof globalThis.fetch = options.fetchUrls
-    ? async (input, init) => {
-        const url =
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-              ? input.href
-              : input.url;
-        options.fetchUrls?.push(url);
-        return inner(input, init);
+  let fetch: typeof globalThis.fetch = inner;
+  if (options.fetchUrls !== undefined || options.next !== undefined) {
+    fetch = async (input, init) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      options.fetchUrls?.push(url);
+      if (new URL(url).pathname.endsWith("/next")) {
+        if (options.next === "hang") {
+          options.onNextStarted?.();
+          return new Promise<Response>(() => {});
+        }
+        if (options.next === "reject") {
+          options.onNextStarted?.();
+          throw new Error("/next failed");
+        }
       }
-    : inner;
+      return inner(input, init);
+    };
+  }
   const { ctx } = await createCorpusContext(fetch, undefined);
   // Context creation fetches sw.js_data/config; only count the test's own calls.
   options.fetchUrls?.splice(0);
@@ -192,6 +208,50 @@ describe("Catalog on recorded YouTube responses", () => {
     const v = await catalog.video("qiLUvCt3k6g");
     expect(v.unplayable?.kind).toBe("members-only");
     expect(fetchUrls.some((u) => u.includes("/next"))).toBe(true);
+  });
+
+  it("keeps a playable primary video when /next never resolves", async () => {
+    let nextStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      nextStarted = resolve;
+    });
+    const fetchUrls: string[] = [];
+    const catalog = await replayed("catalog-video", {
+      fetchUrls,
+      next: "hang",
+      onNextStarted: nextStarted,
+    });
+    vi.useFakeTimers();
+    const pending = catalog.video("dQw4w9WgXcQ");
+    await started;
+    await vi.advanceTimersByTimeAsync(3_000);
+    const v = videoDetailSchema.parse(await pending);
+    // Primary metadata and playable formats survive; /next-only fields are absent.
+    expect(v.title).toMatch(/Never Gonna Give You Up/);
+    expect(v.durationSec).toBe(213);
+    expect(v.qualities.length).toBeGreaterThan(0);
+    expect(v.unplayable).toBeNull();
+    expect(v.related).toEqual([]);
+    expect("heatmap" in v).toBe(false);
+    expect(
+      fetchUrls.filter((u) => new URL(u).pathname.endsWith("/next")),
+    ).toHaveLength(1);
+  });
+
+  it("keeps a playable primary video when /next rejects", async () => {
+    const fetchUrls: string[] = [];
+    const catalog = await replayed("catalog-video", {
+      fetchUrls,
+      next: "reject",
+    });
+    const v = videoDetailSchema.parse(await catalog.video("dQw4w9WgXcQ"));
+    expect(v.title).toMatch(/Never Gonna Give You Up/);
+    expect(v.qualities.length).toBeGreaterThan(0);
+    expect(v.unplayable).toBeNull();
+    expect(v.related).toEqual([]);
+    expect(
+      fetchUrls.filter((u) => new URL(u).pathname.endsWith("/next")),
+    ).toHaveLength(1);
   });
 
   it("reads exact publish date and category from the primary player microformat", async () => {
