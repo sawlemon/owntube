@@ -43,6 +43,11 @@ export default async function SubscriptionsPage() {
         // Cold cache / upstream hiccup — the client fetches on mount.
       });
   }
+  // Only successful prefetches hydrate; a cold/skipped cache-only prefetch
+  // stays unhydrated and the client's refetchOnMount flow loads it normally.
+  const dehydratedState = helpers.dehydrate({
+    shouldDehydrateQuery: (query) => query.state.status === "success",
+  });
 
   return (
     <main className="ot-page space-y-8">
@@ -57,7 +62,7 @@ export default async function SubscriptionsPage() {
           press Subscribe, or paste a channel ID you know.
         </p>
       ) : (
-        <HydrationBoundary state={helpers.dehydrate()}>
+        <HydrationBoundary state={dehydratedState}>
           <SubscriptionsTabs />
         </HydrationBoundary>
       )}

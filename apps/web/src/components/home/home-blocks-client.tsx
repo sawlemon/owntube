@@ -482,7 +482,13 @@ function SubscriptionsBlockBody({
       hideShorts: homeBlockOption(block, "hideShorts"),
       hideIgnored,
     },
-    { getNextPageParam: (last) => last.nextCursor ?? undefined },
+    {
+      getNextPageParam: (last) => last.nextCursor ?? undefined,
+      // SSR hydrates cached RSS rows without optional gateway enrichment
+      // (durations/channel-page backfill); refetch on mount so the client
+      // completes enrichment while the hydrated cards stay visible.
+      refetchOnMount: "always",
+    },
   );
   const fetched = (query.data?.pages.flatMap((p) => p.videos) ??
     []) as BlockVideo[];

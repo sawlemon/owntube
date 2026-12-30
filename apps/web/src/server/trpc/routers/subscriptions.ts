@@ -443,9 +443,23 @@ async function appendNextPageIfNeeded(
   buf: ChannelBuffer,
   rssPublishedByVideoId: ReadonlyMap<string, number> | undefined,
   live: boolean,
+  cacheOnly: boolean,
 ): Promise<void> {
   while (buf.readIdx >= buf.videos.length) {
     if (buf.nextContinuation === null) return;
+    if (cacheOnly) {
+      // SSR never waits on the gateway for extra channel pages. A channel with
+      // no RSS rows (e.g. a gone feed) simply ends; needing more rows for a
+      // seeded channel fails the prefetch so the client runs the normal merge
+      // instead of hydrating a short/truncated page with a wrong cursor.
+      if (buf.videos.length === 0) {
+        buf.nextContinuation = null;
+        return;
+      }
+      throw new CatalogNotCachedError(
+        `More cached channel rows needed for ${buf.channelId}`,
+      );
+    }
     try {
       const input =
         buf.nextContinuation === undefined
@@ -562,6 +576,7 @@ async function collectSortedFeedPage(
           b,
           rssPublishedByChannel.get(b.channelId),
           opts.cacheOnly ? false : offset > 0,
+          opts.cacheOnly === true,
         ),
       ),
     );
@@ -1149,15 +1164,16 @@ export const subscriptionsRouter = router({
         };
       }
 
-      // Memoized for a minute per channel set and window: a page re-walks
-      // the merge from the start, and the TV asks for the same ones often.
-      const { videos, exhausted } = await memoMergedPage(
-        mergedPageKey(channelIds, offset, limit),
-        () =>
-          collectSortedFeedPage(ctx.db, channelIds, offset, limit, {
-            cacheOnly,
-          }),
-      );
+      const collectPage = () =>
+        collectSortedFeedPage(ctx.db, channelIds, offset, limit, { cacheOnly });
+      // SSR cache-only must not join, populate or poison the live-path memo:
+      // an ordinary client merge may be waiting on live I/O under the same key.
+      const { videos, exhausted } = cacheOnly
+        ? await collectPage()
+        : await memoMergedPage(
+            mergedPageKey(channelIds, offset, limit),
+            collectPage,
+          );
       const patchedVideos = await patchVisibleVideosWithRssDates(
         ctx.db,
         videos,
@@ -1171,8 +1187,11 @@ export const subscriptionsRouter = router({
         ctx.db,
         sortedPatchedVideos,
       );
-      const withDurations =
-        await backfillMissingDurationsFromChannelCache(withMeta);
+      // Durations need a gateway read; leave that optional enrichment to the
+      // client refetch so SSR stays on cached RSS/DB data.
+      const withDurations = cacheOnly
+        ? withMeta
+        : await backfillMissingDurationsFromChannelCache(withMeta);
       const settings = getUserSettings(ctx.db, ctx.userId);
       const visibleVideos =
         (input.hideShorts ?? settings.hideShortsInSubscriptions)

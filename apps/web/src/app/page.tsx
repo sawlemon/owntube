@@ -11,7 +11,6 @@ import {
   DEFAULT_HOME_BLOCKS,
   type HomeBlock,
   homeBlockOption,
-  isScrollRow,
 } from "@/lib/home-blocks";
 import { auth } from "@/server/auth";
 import {
@@ -26,11 +25,12 @@ type Helpers = ReturnType<typeof createServerSideHelpers<typeof appRouter>>;
 /**
  * Prefetch a block's first page with the *exact* input its client query uses
  * (shared derivation helpers keep the keys in sync), so react-query hydrates it
- * and the block paints without a skeleton. Only DB reads and cache-only
- * queries are prefetched: a cold subscription cache misses the prefetch (so
- * the client query still runs), and live-only blocks such as Explore fall
- * through to their client fetch instead of holding every shelf behind
- * upstream I/O. Unknown types fall through as before (no regression).
+ * and the block paints without a skeleton. Only cache-only queries are
+ * prefetched: a cold subscription cache misses the prefetch (so the client
+ * query still runs), and live/enrichment-backed blocks (Explore, queue,
+ * history, continue watching) load in their own client queries instead of
+ * holding every shelf behind optional gateway/upstream I/O. Unknown types
+ * fall through as before (no regression).
  */
 function prefetchBlock(
   helpers: Helpers,
@@ -49,26 +49,15 @@ function prefetchBlock(
         hideIgnored: homeBlockOption(block, "hideIgnored"),
       });
     }
-    case "queue":
-      return helpers.queue.listDetailed.prefetch();
-    case "history":
-      return helpers.history.list.prefetch({
-        page: 1,
-        pageSize: Math.min(24, blockFetchCount(block)),
-        hideWatched: homeBlockOption(block, "hideCompleted"),
-      });
-    case "continue":
-      return helpers.history.continueWatching.prefetch({
-        limit: isScrollRow(block) ? 48 : Math.min(48, blockFetchCount(block)),
-      });
     case "recommended":
       return helpers.feed.home.prefetchInfinite({
         region,
         pageSize: Math.min(48, Math.max(12, blockFetchCount(block))),
         view,
       });
-    // Explore reads YouTube's live list from the gateway; it loads in its own
-    // client query instead of delaying the whole home SSR behind live I/O.
+    // Explore, queue, history and continue watching all enrich rows through
+    // the gateway (live summaries/legacy titles); each loads in its own client
+    // query instead of delaying every Home shelf behind optional I/O.
     default:
       return Promise.resolve();
   }

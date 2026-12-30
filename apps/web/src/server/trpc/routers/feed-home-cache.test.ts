@@ -49,6 +49,108 @@ describe("feed.home materialized stream", () => {
     sqlite.close();
   });
 
+  it("fails a cache-only cold miss instead of hydrating an empty snapshot", async () => {
+    const { db, sqlite } = createTestDb();
+    const now = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "cold-home@example.com",
+        passwordHash: "x",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: users.id })
+      .get();
+    const recompute = vi.spyOn(engine, "getPersonalizedFeedVideos");
+    const caller = appRouter.createCaller({
+      db,
+      userId: user.id,
+      prefetchCacheOnly: true,
+    });
+
+    await expect(
+      caller.feed.home({ region: "US", pageSize: 24 }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(recompute).not.toHaveBeenCalled();
+    sqlite.close();
+  });
+
+  it("keeps a cached empty stream valid for cache-only SSR", async () => {
+    const { db, sqlite } = createTestDb();
+    const now = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "empty-home@example.com",
+        passwordHash: "x",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: users.id })
+      .get();
+    db.insert(videoCache)
+      .values({
+        cacheKey: `home-feed:v1:${user.id}:US:1`,
+        source: "owntube",
+        kind: "home",
+        payloadJson: "[]",
+        fetchedAt: now,
+        expiresAt: now + 600,
+      })
+      .run();
+    const caller = appRouter.createCaller({
+      db,
+      userId: user.id,
+      prefetchCacheOnly: true,
+    });
+
+    const page = await caller.feed.home({ region: "US", pageSize: 24 });
+    expect(page.videos).toEqual([]);
+    expect(page.coldStart).toBe(false);
+    sqlite.close();
+  });
+
+  it("keeps a cached fully excluded stream valid for cache-only SSR", async () => {
+    const { db, sqlite } = createTestDb();
+    const now = Math.floor(Date.now() / 1000);
+    const user = db
+      .insert(users)
+      .values({
+        email: "excluded-home@example.com",
+        passwordHash: "x",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: users.id })
+      .get();
+    db.insert(videoCache)
+      .values({
+        cacheKey: `home-feed:v1:${user.id}:US:1`,
+        source: "owntube",
+        kind: "home",
+        payloadJson: JSON.stringify([
+          { videoId: "blocked0001", title: "Blocked", channelId: "UCblocked" },
+        ]),
+        fetchedAt: now,
+        expiresAt: now + 600,
+      })
+      .run();
+    const caller = appRouter.createCaller({
+      db,
+      userId: user.id,
+      prefetchCacheOnly: true,
+    });
+    await caller.interactions.blockRecommendationChannel({
+      channelId: "UCblocked",
+    });
+
+    const page = await caller.feed.home({ region: "US", pageSize: 24 });
+    expect(page.videos).toEqual([]);
+    expect(page.coldStart).toBe(false);
+    sqlite.close();
+  });
+
   it("drops channels blocked and videos rejected after the row was written", async () => {
     const { db, sqlite } = createTestDb();
     const now = Math.floor(Date.now() / 1000);

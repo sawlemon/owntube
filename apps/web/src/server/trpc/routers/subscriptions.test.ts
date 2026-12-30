@@ -165,18 +165,22 @@ describe("subscriptions merged feed cached reads", () => {
     const now = Math.floor(Date.now() / 1000);
     const user = seedUser(db);
     subscribe(db, user.id, CHANNEL_A);
-    seedChannelCaches(
-      db,
-      CHANNEL_A,
-      [{ videoId: OLD_VIDEO_ID, publishedAt: now - 3 * 3600 }],
-      7 * 3600,
-    );
+    // A full page from cached RSS: 24 entries so SSR needs no gateway backfill.
+    const cachedVideos = Array.from({ length: 24 }, (_, index) => ({
+      videoId:
+        index === 0
+          ? OLD_VIDEO_ID
+          : `vid${String(index + 10).padStart(8, "0")}`,
+      publishedAt: now - (index + 1) * 60,
+    }));
+    seedChannelCaches(db, CHANNEL_A, cachedVideos, 7 * 3600);
 
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     const feedCalls: string[] = [];
+    const gatewayCalls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL) => {
@@ -189,6 +193,7 @@ describe("subscriptions merged feed cached reads", () => {
             { status: 200 },
           );
         }
+        gatewayCalls.push(String(input));
         return new Response(JSON.stringify({ error: "not cached" }), {
           status: 404,
           headers: { "content-type": "application/json" },
@@ -218,6 +223,8 @@ describe("subscriptions merged feed cached reads", () => {
     expect(cachedPage).toBeDefined();
     expect(JSON.stringify(cachedPage)).toContain(OLD_VIDEO_ID);
     expect(feedCalls.length).toBeGreaterThan(0);
+    // No gateway enrichment (duration backfill / channel-page append) on SSR.
+    expect(gatewayCalls).toEqual([]);
 
     release();
     await vi.waitFor(
@@ -325,21 +332,25 @@ describe("subscriptions merged feed cached reads", () => {
     const now = Math.floor(Date.now() / 1000);
     const user = seedUser(db);
     subscribe(db, user.id, CHANNEL_A);
+    const videos = Array.from({ length: 8 }, (_, index) => ({
+      videoId:
+        index === 0
+          ? NEW_VIDEO_ID
+          : `vid${String(index + 30).padStart(8, "0")}`,
+      publishedAt: now - (index + 1) * 60,
+    }));
     db.insert(videoCache)
       .values({
         cacheKey: `rss:v1:${CHANNEL_A}`,
         source: "youtube",
         kind: "rss",
-        payloadJson: JSON.stringify(
-          rssPayload(CHANNEL_A, [
-            { videoId: NEW_VIDEO_ID, publishedAt: now - 3600 },
-          ]),
-        ),
+        payloadJson: JSON.stringify(rssPayload(CHANNEL_A, videos)),
         fetchedAt: now,
         expiresAt: now + 24 * 3600,
       })
       .run();
     const feedFetches: string[] = [];
+    const gatewayCalls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL) => {
@@ -348,6 +359,7 @@ describe("subscriptions merged feed cached reads", () => {
           feedFetches.push(feedUrl.toString());
           throw new Error("cache-only prefetch must not fetch feed upstream");
         }
+        gatewayCalls.push(String(input));
         return new Response(JSON.stringify({ error: "not cached" }), {
           status: 404,
           headers: { "content-type": "application/json" },
@@ -361,13 +373,110 @@ describe("subscriptions merged feed cached reads", () => {
       prefetchCacheOnly: true,
     });
     const page = await caller.subscriptions.mergedFeedInfinite({
-      limit: 24,
+      limit: 8,
       refreshToken: 0,
       hideShorts: true,
       hideIgnored: true,
     });
-    expect(page.videos.map((v) => v.videoId)).toEqual([NEW_VIDEO_ID]);
+    expect(page.videos.map((v) => v.videoId)).toEqual(
+      videos.map((v) => v.videoId),
+    );
     expect(feedFetches).toEqual([]);
+    expect(gatewayCalls).toEqual([]);
+    sqlite.close();
+  });
+
+  it("fails cache-only SSR instead of hydrating a page that needs gateway channel backfill", async () => {
+    const { db, sqlite } = createTestDb();
+    const now = Math.floor(Date.now() / 1000);
+    const user = seedUser(db);
+    subscribe(db, user.id, CHANNEL_A);
+    seedChannelCaches(
+      db,
+      CHANNEL_A,
+      [{ videoId: NEW_VIDEO_ID, publishedAt: now - 3600 }],
+      0,
+    );
+    const fetchMock = vi.fn(() => {
+      throw new Error("cache-only prefetch must not fetch");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const caller = appRouter.createCaller({
+      db,
+      userId: user.id,
+      prefetchCacheOnly: true,
+    });
+    await expect(
+      caller.subscriptions.mergedFeedInfinite({
+        limit: 24,
+        refreshToken: 0,
+        hideShorts: true,
+        hideIgnored: true,
+      }),
+    ).rejects.toThrow(/More cached channel rows needed/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    sqlite.close();
+  });
+
+  it("cache-only SSR does not wait on an in-flight live merge for the same page", async () => {
+    const { db, sqlite } = createTestDb();
+    const now = Math.floor(Date.now() / 1000);
+    const user = seedUser(db);
+    subscribe(db, user.id, CHANNEL_A);
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const feedUrl = isYoutubeFeed(input);
+        if (feedUrl) {
+          markStarted();
+          await gate;
+          return new Response(
+            rssXml([NEW_VIDEO_ID], new Date((now - 3600) * 1000).toISOString()),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ error: "not cached" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    const liveCaller = appRouter.createCaller({ db, userId: user.id });
+    const livePromise = liveCaller.subscriptions.mergedFeedInfinite({
+      limit: 8,
+      refreshToken: 0,
+      hideShorts: true,
+      hideIgnored: true,
+    });
+    await started;
+
+    const cacheOnlyCaller = appRouter.createCaller({
+      db,
+      userId: user.id,
+      prefetchCacheOnly: true,
+    });
+    await expect(
+      cacheOnlyCaller.subscriptions.mergedFeedInfinite({
+        limit: 8,
+        refreshToken: 0,
+        hideShorts: true,
+        hideIgnored: true,
+      }),
+    ).rejects.toThrow(/RSS not cached/);
+
+    releaseFetch();
+    const livePage = await livePromise;
+    expect(livePage.videos.map((v) => v.videoId)).toEqual([NEW_VIDEO_ID]);
     sqlite.close();
   });
 
