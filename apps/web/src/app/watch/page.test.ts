@@ -9,6 +9,14 @@ import {
   UpstreamVideoUnavailableError,
 } from "@/server/errors/upstream-video-unavailable";
 
+const trpcPrefetch = vi.hoisted(() => ({
+  createTRPCContext: vi.fn(async () => ({})),
+  createServerSideHelpers: vi.fn(() => ({
+    video: { comments: { prefetchInfinite: vi.fn(async () => {}) } },
+    dehydrate: () => ({}),
+  })),
+}));
+
 const reactCache = vi.hoisted(() => {
   const stores = new Map<unknown, Map<string, unknown>>();
   return {
@@ -73,20 +81,14 @@ vi.mock("@/server/settings/profile", () => ({
   withoutBlockedChannels: (videos: unknown[]) => videos,
 }));
 vi.mock("@/server/trpc/context", () => ({
-  createTRPCContext: async () => ({}),
+  createTRPCContext: trpcPrefetch.createTRPCContext,
 }));
 vi.mock("@/server/trpc/root", () => ({ appRouter: {} }));
 vi.mock("@trpc/react-query/server", () => ({
-  createServerSideHelpers: () => ({
-    video: {
-      comments: {
-        prefetchInfinite: async () => {},
-      },
-    },
-    dehydrate: () => ({}),
-  }),
+  createServerSideHelpers: trpcPrefetch.createServerSideHelpers,
 }));
 
+import { WatchCommentsSection } from "@/components/watch/watch-comments-section";
 import { fetchLiveVideos, fetchVideoDetail } from "@/server/catalog";
 import WatchPage, { generateMetadata } from "./page";
 
@@ -169,6 +171,8 @@ async function renderWatchPage(searchParams: Record<string, string> = {}) {
 
 beforeEach(() => {
   reactCache.reset();
+  trpcPrefetch.createTRPCContext.mockClear();
+  trpcPrefetch.createServerSideHelpers.mockClear();
   vi.mocked(fetchVideoDetail).mockReset();
   vi.mocked(fetchLiveVideos).mockReset();
 });
@@ -193,6 +197,20 @@ describe("Watch page detail and optional fallback", () => {
     expect(fetchVideoDetail).toHaveBeenCalledTimes(1);
     expect(fetchVideoDetail).toHaveBeenCalledWith({ videoId: VIDEO_ID });
     expect(findPlayer(tree)).toBeDefined();
+  });
+
+  it("renders detail without waiting on a server-side comments seed", async () => {
+    vi.mocked(fetchVideoDetail).mockResolvedValue(videoDetail());
+    vi.mocked(fetchLiveVideos).mockResolvedValue({ videos: [] });
+
+    const tree = await renderWatchPage({ v: VIDEO_ID });
+
+    expect(findPlayer(tree)).toBeDefined();
+    expect(
+      collectElements(tree).some((el) => el.type === WatchCommentsSection),
+    ).toBe(true);
+    expect(trpcPrefetch.createTRPCContext).not.toHaveBeenCalled();
+    expect(trpcPrefetch.createServerSideHelpers).not.toHaveBeenCalled();
   });
 
   it("renders playable primary detail while the feed fallback never resolves", async () => {
@@ -277,7 +295,10 @@ describe("Watch page upstream outcome handling", () => {
     expect(unavailable?.props.message).toBe(
       "YouTube is checking OwnTube for bots right now. Try again in a while.",
     );
+    expect(fetchVideoDetail).toHaveBeenCalledTimes(1);
     expect(fetchLiveVideos).not.toHaveBeenCalled();
+    expect(trpcPrefetch.createTRPCContext).not.toHaveBeenCalled();
+    expect(trpcPrefetch.createServerSideHelpers).not.toHaveBeenCalled();
   });
 
   it("renders rate-limit refusal as a blocked Watch outcome", async () => {
@@ -291,7 +312,10 @@ describe("Watch page upstream outcome handling", () => {
     expect(unavailable?.props.message).toBe(
       "YouTube is rate-limiting OwnTube right now. Try again in a while.",
     );
+    expect(fetchVideoDetail).toHaveBeenCalledTimes(1);
     expect(fetchLiveVideos).not.toHaveBeenCalled();
+    expect(trpcPrefetch.createTRPCContext).not.toHaveBeenCalled();
+    expect(trpcPrefetch.createServerSideHelpers).not.toHaveBeenCalled();
   });
 
   it("keeps sign-in as the existing video-specific unavailable state", async () => {
@@ -309,6 +333,9 @@ describe("Watch page upstream outcome handling", () => {
     expect(unavailable?.props.watchHref).toBe(
       `https://www.youtube.com/watch?v=${VIDEO_ID}`,
     );
+    expect(fetchLiveVideos).not.toHaveBeenCalled();
+    expect(trpcPrefetch.createTRPCContext).not.toHaveBeenCalled();
+    expect(trpcPrefetch.createServerSideHelpers).not.toHaveBeenCalled();
   });
 
   it("still throws ambiguous transport failures to the existing error boundary", async () => {
