@@ -88,3 +88,42 @@ export function classifyDashManifestFailure(
     err.data?.response?.data,
   );
 }
+
+type HlsManifestErrorData = {
+  details?: string | null;
+  response?: { code?: number | null; data?: unknown } | null;
+  networkDetails?: unknown;
+} | null;
+
+/**
+ * Read a structured refusal from hls.js's fatal manifest-load payload.
+ * Only the top-level `MANIFEST_LOAD_ERROR` (passed in as `manifestLoadError`
+ * from the hook's `HlsCtor.ErrorDetails`, so this module needs no hls.js
+ * runtime import) qualifies — level/track/segment loads keep hls.js's own
+ * retry/switch recovery. hls.js 1.6.16 (default XHR loader) puts the HTTP
+ * status in `response.code`, leaves `response.data` undefined on error, and
+ * passes the XHR itself as `networkDetails`, whose text `responseText`
+ * holds the gateway's JSON refusal body. 4xx statuses are not retried by the
+ * default manifest load policy (`retryForHttpStatus` excludes 400–499), so
+ * this is the single manifest request. Native HLS exposes no status or body,
+ * so it stays generic. Never throws on foreign shapes: only a plain object
+ * with a string `responseText` is read.
+ */
+export function classifyHlsManifestFailure(
+  error: unknown,
+  manifestLoadError: string,
+): PlaybackDenial | null {
+  if (!error || typeof error !== "object") return null;
+  const err = error as HlsManifestErrorData;
+  if (!err || err.details !== manifestLoadError) return null;
+  const details = err.networkDetails;
+  const text =
+    details &&
+    typeof details === "object" &&
+    "responseText" in details &&
+    typeof details.responseText === "string" &&
+    details.responseText !== ""
+      ? details.responseText
+      : undefined;
+  return classifyManifestDenial(err.response?.code, err.response?.data ?? text);
+}

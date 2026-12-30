@@ -12,7 +12,10 @@ import {
 } from "react";
 import { HlsVodBlock } from "@/components/player/hls-vod-block";
 import { LiveBlock } from "@/components/player/live-block";
-import { PlaybackFailure } from "@/components/player/playback-failure";
+import {
+  PlaybackFailure,
+  ShortsPlaybackFailure,
+} from "@/components/player/playback-failure";
 import type {
   CaptionTrack,
   VideoPlayerPayload,
@@ -416,10 +419,9 @@ export function VideoPlayer({
 
   const handlePlaybackError = useCallback(
     (denial?: PlaybackDenial) => {
-      if (shortsMode) {
-        onEndedExternal?.();
-        return;
-      }
+      // A fatal load/native error is not a natural end: stay on this slide
+      // (active or pre-warmed) and show its recovery instead of advancing.
+      // Only handleVideoEnded (a completed short) may call onEndedExternal.
       const at =
         playerMediaRootRef.current?.querySelector("video")?.currentTime;
       setFailure({
@@ -431,8 +433,15 @@ export function VideoPlayer({
         denial,
       });
     },
-    [active.src, isLive, onEndedExternal, shortsMode, startAtSeconds],
+    [active.src, isLive, startAtSeconds],
   );
+
+  // Explicit same-slide retry: clearing the failure remounts the block
+  // (the panel had unmounted it), re-asking with the already-provided URL.
+  // No fresh signed source is fetched, and nothing re-asks on its own.
+  const retryShortsPlayback = useCallback(() => {
+    setFailure(null);
+  }, []);
 
   const playNextNow = useCallback(() => {
     if (nextUp) playNext(nextUp);
@@ -480,12 +489,20 @@ export function VideoPlayer({
         )}
       >
         {failure?.src === active.src ? (
-          <PlaybackFailure
-            videoId={videoId}
-            at={failure.at}
-            denial={failure.denial}
-            offerYouTubeLink={offerYouTubeLink}
-          />
+          shortsMode ? (
+            <ShortsPlaybackFailure
+              videoId={videoId}
+              denial={failure.denial}
+              onRetry={retryShortsPlayback}
+            />
+          ) : (
+            <PlaybackFailure
+              videoId={videoId}
+              at={failure.at}
+              denial={failure.denial}
+              offerYouTubeLink={offerYouTubeLink}
+            />
+          )
         ) : isLive ? (
           <LiveBlock
             {...sponsorChromeProps}

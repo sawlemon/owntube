@@ -1,7 +1,10 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { PlaybackFailure } from "@/components/player/playback-failure";
+import { describe, expect, it, vi } from "vitest";
+import {
+  PlaybackFailure,
+  ShortsPlaybackFailure,
+} from "@/components/player/playback-failure";
 
 const VIDEO_ID = "SyntheticA1";
 
@@ -54,5 +57,39 @@ describe("PlaybackFailure", () => {
       'href="https://www.youtube.com/watch?v=SyntheticA1"',
     );
     expect(rateLimited).not.toBe(blocked);
+  });
+});
+
+describe("ShortsPlaybackFailure", () => {
+  const onRetry = vi.fn();
+
+  it("offers watch-page recovery and local retry, never the Kids player", () => {
+    const markup = renderToStaticMarkup(
+      createElement(ShortsPlaybackFailure, {
+        videoId: VIDEO_ID,
+        denial: "rate-limited",
+        onRetry,
+      }),
+    );
+
+    expect(markup).toContain("rate-limiting OwnTube");
+    expect(markup).toContain("Try again");
+    expect(markup).toContain("Open in watch page");
+    expect(markup).toContain('href="/watch?v=SyntheticA1"');
+    expect(markup).not.toContain("/kids/watch");
+    expect(markup).not.toContain("youtube.com");
+  });
+
+  it("keeps the generic copy for unknown failures", () => {
+    const markup = renderToStaticMarkup(
+      createElement(ShortsPlaybackFailure, {
+        videoId: VIDEO_ID,
+        onRetry,
+      }),
+    );
+
+    expect(markup).toContain("OwnTube couldn&#x27;t load this stream.");
+    expect(markup).not.toContain("rate-limiting");
+    expect(markup).not.toContain("refusing");
   });
 });

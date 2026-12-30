@@ -11,6 +11,10 @@ import { autoplayWithMutedFallback } from "@/lib/autoplay-muted";
 import { hlsVodConfig } from "@/lib/hls-config";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import { prefersNativeHls } from "@/lib/native-hls";
+import {
+  classifyHlsManifestFailure,
+  type PlaybackDenial,
+} from "@/lib/playback-denial";
 import { qualityLabel, tallest } from "@/lib/quality-label";
 
 /**
@@ -88,7 +92,7 @@ export function useHlsVodPlayback(
   streamKey: string,
   startAtSeconds?: number,
   autoPlay = false,
-  onFatalError?: () => void,
+  onFatalError?: (denial?: PlaybackDenial) => void,
   /**
    * Throughput (bits/s) to start ABR from instead of hls.js's 500 kbit/s
    * guess: what dash.js had measured when this takes over from it.
@@ -327,11 +331,11 @@ export function useHlsVodPlayback(
     // One failure, one report: after hls.js (or the element timer) gave up,
     // a late element `error` must not report it again.
     let fatalReported = false;
-    const reportFatal = () => {
+    const reportFatal = (denial?: PlaybackDenial) => {
       if (fatalReported) return;
       fatalReported = true;
       clearElementErrorTimer();
-      onFatalErrorRef.current?.();
+      onFatalErrorRef.current?.(denial);
     };
     let onElementError = () => reportFatal();
     void (async () => {
@@ -399,7 +403,14 @@ export function useHlsVodPlayback(
           return;
         }
         recordPlayerError(video, `hls.js ${data.details} (fatal)`);
-        reportFatal();
+        // Only a top-level manifest refusal is typed; every other fatal
+        // (media, segment, timeout, parsing) stays generic — no guessing.
+        reportFatal(
+          classifyHlsManifestFailure(
+            data,
+            HlsCtor.ErrorDetails.MANIFEST_LOAD_ERROR,
+          ) ?? undefined,
+        );
       });
       hls.on(HlsCtor.Events.MANIFEST_PARSED, (_e, data) => {
         setQualityItems(
