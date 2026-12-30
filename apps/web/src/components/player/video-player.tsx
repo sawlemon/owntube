@@ -12,6 +12,7 @@ import {
 } from "react";
 import { HlsVodBlock } from "@/components/player/hls-vod-block";
 import { LiveBlock } from "@/components/player/live-block";
+import { PlaybackFailure } from "@/components/player/playback-failure";
 import type {
   CaptionTrack,
   VideoPlayerPayload,
@@ -27,7 +28,6 @@ import {
   readWatchQueue,
   type WatchQueueItem,
 } from "@/components/player/watch-queue";
-import { Button } from "@/components/ui/button";
 import { useWatchCinema } from "@/components/watch/watch-cinema-context";
 import {
   mergeScrubPreview,
@@ -42,6 +42,7 @@ import {
   readDefaultPlaybackQuality,
 } from "@/lib/default-playback-quality";
 import { markNextPlaySource } from "@/lib/play-source";
+import type { PlaybackDenial } from "@/lib/playback-denial";
 import {
   readPlayerMediaPrefs,
   writePlayerVolumeOnly,
@@ -54,7 +55,7 @@ import {
 import type { SponsorBlockPrefs } from "@/lib/sponsorblock-prefs";
 import { cn } from "@/lib/utils";
 import type { VideoChapter } from "@/lib/video-chapters";
-import { watchHref, youtubeWatchHref } from "@/lib/yt-routes";
+import { watchHref } from "@/lib/yt-routes";
 import type { VideoHeatmap, VideoStoryboard } from "@/server/catalog/types";
 import { trpc } from "@/trpc/react";
 
@@ -306,9 +307,11 @@ export function VideoPlayer({
     qualityLockProp ??
     (typeof window === "undefined" ? DEFAULT_QUALITY_LOCK : readQualityLock());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [failure, setFailure] = useState<{ src: string; at?: number } | null>(
-    null,
-  );
+  const [failure, setFailure] = useState<{
+    src: string;
+    at?: number;
+    denial?: PlaybackDenial;
+  } | null>(null);
   const [splitVolume, setSplitVolume] = useState(() => {
     if (typeof restoredVolume === "number" && Number.isFinite(restoredVolume)) {
       return Math.min(1, Math.max(0, restoredVolume));
@@ -411,20 +414,25 @@ export function VideoPlayer({
 
   const active = { kind: "hls" as const, src: effectivePayload.src };
 
-  const handlePlaybackError = useCallback(() => {
-    if (shortsMode) {
-      onEndedExternal?.();
-      return;
-    }
-    const at = playerMediaRootRef.current?.querySelector("video")?.currentTime;
-    setFailure({
-      src: active.src,
-      at:
-        !isLive && at != null && Number.isFinite(at) && at > 0.5
-          ? Math.floor(at)
-          : startAtSeconds,
-    });
-  }, [active.src, isLive, onEndedExternal, shortsMode, startAtSeconds]);
+  const handlePlaybackError = useCallback(
+    (denial?: PlaybackDenial) => {
+      if (shortsMode) {
+        onEndedExternal?.();
+        return;
+      }
+      const at =
+        playerMediaRootRef.current?.querySelector("video")?.currentTime;
+      setFailure({
+        src: active.src,
+        at:
+          !isLive && at != null && Number.isFinite(at) && at > 0.5
+            ? Math.floor(at)
+            : startAtSeconds,
+        denial,
+      });
+    },
+    [active.src, isLive, onEndedExternal, shortsMode, startAtSeconds],
+  );
 
   const playNextNow = useCallback(() => {
     if (nextUp) playNext(nextUp);
@@ -472,30 +480,12 @@ export function VideoPlayer({
         )}
       >
         {failure?.src === active.src ? (
-          <div className="flex aspect-video items-center justify-center bg-black px-3 text-center text-white">
-            <div className="space-y-2">
-              <output className="block text-sm font-medium">
-                OwnTube couldn&apos;t load this stream.
-              </output>
-              <div className="flex flex-wrap justify-center gap-2">
-                <Button size="sm" asChild>
-                  {/* Get a fresh signed source only when the viewer asks. */}
-                  <a
-                    href={`${offerYouTubeLink ? "" : "/kids"}${watchHref(videoId, { t: failure.at })}`}
-                  >
-                    Try again
-                  </a>
-                </Button>
-                {offerYouTubeLink ? (
-                  <Button size="sm" variant="secondary" asChild>
-                    <a href={youtubeWatchHref(videoId, { t: failure.at })}>
-                      Watch on YouTube
-                    </a>
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          </div>
+          <PlaybackFailure
+            videoId={videoId}
+            at={failure.at}
+            denial={failure.denial}
+            offerYouTubeLink={offerYouTubeLink}
+          />
         ) : isLive ? (
           <LiveBlock
             {...sponsorChromeProps}

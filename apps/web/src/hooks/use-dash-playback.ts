@@ -15,6 +15,11 @@ import { languageFirstAudioMenuLabel } from "@/lib/audio-track-label";
 import { retryAutoplayMuted } from "@/lib/autoplay-muted";
 import { dashQualityCapKbps } from "@/lib/dash-quality-cap";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
+import {
+  classifyDashManifestFailure,
+  isDashManifestLoadFailure,
+  type PlaybackDenial,
+} from "@/lib/playback-denial";
 import { qualityLabel, tallest } from "@/lib/quality-label";
 
 type IsTypeSupported = { isTypeSupported?(type: string): boolean };
@@ -129,7 +134,7 @@ export function useDashPlayback(
   streamKey: string,
   startAtSeconds?: number,
   autoPlay = false,
-  onFatalError?: () => void,
+  onFatalError?: (denial?: PlaybackDenial) => void,
   /** Ceiling for auto-ABR (both windowed and fullscreen) — `null` means uncapped. Defaults to 1080p, matching defaultPlaybackQuality's own default. */
   defaultQualityHeightCap: number | null = 1080,
   /** Jump to the single best representation on entering fullscreen, restoring whatever was active on exit. */
@@ -223,6 +228,13 @@ export function useDashPlayback(
       player.registerCustomCapabilitiesFilter(videoRepresentationPlayable);
       player.updateSettings({
         streaming: {
+          // dash.js's HTTPLoader retries non-2xx MPD responses by default
+          // (3 retries = 4 GETs) and has no status-specific stop point before
+          // scheduling them. This VOD manifest is fetched once: a structured
+          // refusal must not be retransmitted. Tradeoff: a transient manifest
+          // failure also goes straight to the HLS fallback below instead of
+          // retrying DASH first; the fallback and manual retry still work.
+          retryAttempts: { MPD: 0 },
           // dash.js's default (20s) is shorter than the gateway's budget for
           // a slow googlevideo read (it replaces a revoked URL set or steps
           // down to SABR inside the request). When the client times out first
@@ -284,20 +296,43 @@ export function useDashPlayback(
         // instead). A failed "cc" track must not tear down
         // an otherwise-healthy video/audio pipeline.
         if (e.error === "cc") return;
+        // Explicit gateway refusals are terminal for this source: do not
+        // start the redundant HLS fallback or report them as a generic
+        // failure. Read the structured response, never the media error.
+        const denial = classifyDashManifestFailure(e.error);
+        if (denial) {
+          console.warn(
+            `[owntube] dash.js manifest refused (${denial}); not falling back to HLS`,
+          );
+          recordPlayerError(video, `dash.js manifest ${denial}`);
+          onFatalErrorRef.current?.(denial);
+          return;
+        }
         // Say what failed (console and stats for nerds): the fallback that
         // follows is otherwise silent, and the cause is browser-specific.
         const err =
           e.error && typeof e.error === "object"
             ? (e.error as { code?: number | null; message?: string | null })
             : { code: null, message: String(e.error ?? "") };
+        const manifestFailure = isDashManifestLoadFailure(e.error);
+        // dash.js's manifest error message embeds the signed URL; keep it out
+        // of both console and stats for nerds.
+        const message = manifestFailure ? null : err.message || null;
         const text = [
           "dash.js",
           err.code != null ? `#${err.code}` : null,
-          err.message || null,
+          manifestFailure ? "manifest load failed" : message,
         ]
           .filter(Boolean)
           .join(" ");
-        console.warn("[owntube] dash.js error, falling back to HLS:", e);
+        if (manifestFailure) {
+          console.warn(
+            "[owntube] dash.js manifest error, falling back to HLS:",
+            text,
+          );
+        } else {
+          console.warn("[owntube] dash.js error, falling back to HLS:", e);
+        }
         recordPlayerError(video, `${text} → HLS`);
         onFatalErrorRef.current?.();
       });

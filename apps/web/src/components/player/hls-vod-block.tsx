@@ -33,6 +33,7 @@ import type { ScrubPreviewConfig } from "@/hooks/use-scrub-frame-preview";
 import { dashCodecTargetHeight } from "@/lib/default-playback-quality";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import { prefersNativeHls } from "@/lib/native-hls";
+import type { PlaybackDenial } from "@/lib/playback-denial";
 import {
   type HlsMasterVariant,
   nativeLoopEnabled,
@@ -138,7 +139,7 @@ export function HlsVodBlock({
   cinemaMode: boolean;
   onExitCinema: () => void;
   onToggleCinema: () => void;
-  onPlaybackError?: () => void;
+  onPlaybackError?: (denial?: PlaybackDenial) => void;
   onEnded?: () => void;
   nextUp?: { href: string; title: string } | null;
   queue?: { href: string; title: string }[];
@@ -170,10 +171,13 @@ export function HlsVodBlock({
    *  that does not remount the element) re-seek; normal playback does not. */
   const lastAppliedStartRef = useRef<number | undefined>(undefined);
   const miniShouldAutoplay = miniMode && !miniStartPaused;
-  const emitPlaybackError = useCallback(() => {
-    if (!onPlaybackError) return;
-    window.setTimeout(() => onPlaybackError(), 0);
-  }, [onPlaybackError]);
+  const emitPlaybackError = useCallback(
+    (denial?: PlaybackDenial) => {
+      if (!onPlaybackError) return;
+      window.setTimeout(() => onPlaybackError(denial), 0);
+    },
+    [onPlaybackError],
+  );
 
   /**
    * Plain `<video>` URL playback with no level API (iPhone/iPad native HLS, or
@@ -541,9 +545,15 @@ export function HlsVodBlock({
     reactKey,
     resumeAt,
     shortsShouldPlay || miniShouldAutoplay || autoplay,
-    () => {
+    (denial) => {
       if (fallbackHandledRef.current === reactKey) return;
       fallbackHandledRef.current = reactKey;
+      // A structured refusal is terminal for this source: show the explicit
+      // failure state instead of starting the redundant HLS fallback.
+      if (denial) {
+        emitPlaybackError(denial);
+        return;
+      }
       const el = videoRef.current;
       const at = el?.currentTime;
       // dash.js reports kbit/s; still registered here, before its teardown.
