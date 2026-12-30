@@ -17,7 +17,10 @@ const harness = vi.hoisted(() => ({
     autoPlay: boolean;
     sourceResumePlaying: boolean | undefined;
   }>,
-  dashError: undefined as (() => void) | undefined,
+  dashError: undefined as
+    | ((denial?: "blocked" | "rate-limited") => void)
+    | undefined,
+  playbackErrors: [] as Array<"blocked" | "rate-limited" | undefined>,
   hlsCalls: [] as Array<{
     src: string;
     startAt: number | undefined;
@@ -87,7 +90,7 @@ vi.mock("@/hooks/use-dash-playback", () => ({
     _streamKey: string,
     startAt: number | undefined,
     autoPlay: boolean,
-    onFatalError: (() => void) | undefined,
+    onFatalError: ((denial?: "blocked" | "rate-limited") => void) | undefined,
     _cap: unknown,
     _fullscreen: unknown,
     sourceResumePlaying: boolean | undefined,
@@ -176,6 +179,9 @@ function baseProps(overrides: Record<string, unknown> = {}) {
     cinemaMode: false,
     onExitCinema: () => {},
     onToggleCinema: () => {},
+    onPlaybackError: (denial?: "blocked" | "rate-limited") => {
+      harness.playbackErrors.push(denial);
+    },
     autoplayNext: true,
     onToggleAutoplayNext: () => {},
     onPlayNext: () => {},
@@ -273,6 +279,7 @@ beforeEach(() => {
   harness.prefersNative = false;
   harness.dashCalls.length = 0;
   harness.dashError = undefined;
+  harness.playbackErrors.length = 0;
   harness.hlsCalls.length = 0;
   harness.chromeCalls.length = 0;
 });
@@ -309,12 +316,40 @@ describe("HlsVodBlock DASH failure fallback", () => {
     expect(last.sourceResumePlaying).toBeUndefined();
     // One fallback transition only; no repeated DASH starts after the error.
     expect(new Set(fallbackHlsCalls().map((call) => call.src)).size).toBe(1);
+    expect(harness.playbackErrors).toEqual([]);
     const dashStarts = harness.dashCalls.filter((call) => call.src).length;
     await mounted.rerender(baseProps({ autoplay: true, title: "changed" }));
     expect(harness.dashCalls.filter((call) => call.src).length).toBe(
       dashStarts,
     );
   });
+
+  it.each(["blocked", "rate-limited"] as const)(
+    "stops DASH fallback and surfaces a %s refusal without starting HLS",
+    async (denial) => {
+      const mounted = await mount(baseProps({ autoplay: true }));
+      const video = mounted.video();
+      setVideo(video, { currentTime: 4, paused: false, readyState: 4 });
+      fire(video, "playing");
+      const dashStarts = harness.dashCalls.filter((call) => call.src).length;
+      expect(dashStarts).toBe(1);
+
+      await React.act(async () => {
+        harness.dashError?.(denial);
+      });
+      await flush();
+
+      expect(fallbackHlsCalls()).toHaveLength(0);
+      expect(harness.hlsCalls.filter((call) => call.src)).toHaveLength(0);
+      expect(harness.playbackErrors).toEqual([denial]);
+      expect(harness.dashCalls.filter((call) => call.src).length).toBe(
+        dashStarts,
+      );
+      await mounted.rerender(baseProps({ autoplay: true, title: "changed" }));
+      expect(fallbackHlsCalls()).toHaveLength(0);
+      expect(harness.playbackErrors).toEqual([denial]);
+    },
+  );
 
   it("keeps autoplay off for a never-started fallback", async () => {
     await mount(baseProps({ autoplay: false }));
