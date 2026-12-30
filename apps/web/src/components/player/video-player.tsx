@@ -12,7 +12,10 @@ import {
 } from "react";
 import { HlsVodBlock } from "@/components/player/hls-vod-block";
 import { LiveBlock } from "@/components/player/live-block";
-import { PlaybackFailure } from "@/components/player/playback-failure";
+import {
+  PlaybackFailure,
+  ShortsPlaybackFailure,
+} from "@/components/player/playback-failure";
 import type {
   CaptionTrack,
   VideoPlayerPayload,
@@ -110,6 +113,11 @@ export type VideoPlayerProps = {
    */
   upNext?: { href: string; title: string } | null;
   /**
+   * Optional Watch sidebar fallback is still resolving Up next. A natural end
+   * while waiting can still start the normal countdown when a target arrives.
+   */
+  upNextPending?: boolean;
+  /**
    * External cinema control. The persistent player is hosted outside
    * WatchCinemaProvider, so the watch page bridges its cinema state through
    * here; falls back to the provider/local state when absent.
@@ -156,6 +164,7 @@ export function VideoPlayer({
   autoplayOnWatch = false,
   autoplayNextDefault,
   upNext,
+  upNextPending = false,
   cinema,
   sponsorBlockPrefs: sponsorBlockPrefsProp,
   isLive = false,
@@ -321,6 +330,9 @@ export function VideoPlayer({
   const [queue, setQueue] = useState<WatchQueueItem[]>([]);
   const [autoplayNext, setAutoplayNext] = useState(autoplayNextDefault ?? true);
   const [nextCountdown, setNextCountdown] = useState<number | null>(null);
+  const [endedWhileUpNextPending, setEndedWhileUpNextPending] = useState<
+    string | null
+  >(null);
   const nextUp = upNext !== undefined ? upNext : (queue[0] ?? null);
   // With its own next video, the player shows that and not the watch queue.
   const shownQueue = useMemo(
@@ -413,13 +425,14 @@ export function VideoPlayer({
   }, [splitVolume]);
 
   const active = { kind: "hls" as const, src: effectivePayload.src };
+  const playbackSourceIdentity = `${videoId}\u0000${effectivePayload.src}\u0000${effectivePayload.dash ?? ""}\u0000${effectivePayload.dvr === true ? "dvr" : ""}`;
 
   const handlePlaybackError = useCallback(
     (denial?: PlaybackDenial) => {
-      if (shortsMode) {
-        onEndedExternal?.();
-        return;
-      }
+      // A fatal load/native error is not a natural end: stay on this slide
+      // (active or pre-warmed) and show its recovery instead of advancing.
+      // Only handleVideoEnded (a completed short) may call onEndedExternal.
+      setEndedWhileUpNextPending(null);
       const at =
         playerMediaRootRef.current?.querySelector("video")?.currentTime;
       setFailure({
@@ -431,8 +444,15 @@ export function VideoPlayer({
         denial,
       });
     },
-    [active.src, isLive, onEndedExternal, shortsMode, startAtSeconds],
+    [active.src, isLive, startAtSeconds],
   );
+
+  // Explicit same-slide retry: clearing the failure remounts the block
+  // (the panel had unmounted it), re-asking with the already-provided URL.
+  // No fresh signed source is fetched, and nothing re-asks on its own.
+  const retryShortsPlayback = useCallback(() => {
+    setFailure(null);
+  }, []);
 
   const playNextNow = useCallback(() => {
     if (nextUp) playNext(nextUp);
@@ -445,11 +465,59 @@ export function VideoPlayer({
     }
     if (useSleepTimer.getState().timer.kind === "end") {
       useSleepTimer.getState().setOff();
+      setEndedWhileUpNextPending(null);
       return;
     }
-    if (!nextUp || !autoplayNext) return;
+    if (nextUp) {
+      setEndedWhileUpNextPending(null);
+      if (autoplayNext) setNextCountdown(3);
+      return;
+    }
+    if (autoplayNext && upNextPending) {
+      setEndedWhileUpNextPending(playbackSourceIdentity);
+      return;
+    }
+    setEndedWhileUpNextPending(null);
+  }, [
+    shortsMode,
+    onEndedExternal,
+    nextUp,
+    autoplayNext,
+    upNextPending,
+    playbackSourceIdentity,
+  ]);
+
+  useEffect(() => {
+    if (endedWhileUpNextPending === null) return;
+    if (endedWhileUpNextPending !== playbackSourceIdentity) {
+      setEndedWhileUpNextPending(null);
+      return;
+    }
+    if (!autoplayNext) {
+      setEndedWhileUpNextPending(null);
+      return;
+    }
+    if (upNextPending) return;
+    if (!nextUp || failure?.src === active.src) {
+      setEndedWhileUpNextPending(null);
+      return;
+    }
+    const video = playerMediaRootRef.current?.querySelector("video");
+    if (!video?.ended) {
+      setEndedWhileUpNextPending(null);
+      return;
+    }
+    setEndedWhileUpNextPending(null);
     setNextCountdown(3);
-  }, [shortsMode, onEndedExternal, nextUp, autoplayNext]);
+  }, [
+    endedWhileUpNextPending,
+    playbackSourceIdentity,
+    autoplayNext,
+    upNextPending,
+    nextUp,
+    failure,
+    active.src,
+  ]);
 
   if (!active.src) return null;
 
@@ -480,12 +548,20 @@ export function VideoPlayer({
         )}
       >
         {failure?.src === active.src ? (
-          <PlaybackFailure
-            videoId={videoId}
-            at={failure.at}
-            denial={failure.denial}
-            offerYouTubeLink={offerYouTubeLink}
-          />
+          shortsMode ? (
+            <ShortsPlaybackFailure
+              videoId={videoId}
+              denial={failure.denial}
+              onRetry={retryShortsPlayback}
+            />
+          ) : (
+            <PlaybackFailure
+              videoId={videoId}
+              at={failure.at}
+              denial={failure.denial}
+              offerYouTubeLink={offerYouTubeLink}
+            />
+          )
         ) : isLive ? (
           <LiveBlock
             {...sponsorChromeProps}

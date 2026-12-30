@@ -3,14 +3,13 @@ import { unstable_noStore as noStore } from "next/cache";
 import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { cache } from "react";
+import { cache, Suspense } from "react";
 import { ChannelSubscribeButton } from "@/components/channel/channel-subscribe-button";
 import { InteractionButtons } from "@/components/player/interaction-buttons";
 import { WatchChannelTags } from "@/components/player/watch-channel-tags";
 import { WatchTracker } from "@/components/player/watch-tracker";
 import { ChannelAvatarCircle } from "@/components/videos/channel-avatar-circle";
 import { DeArrowTitle } from "@/components/videos/dearrow-context";
-import { VideoCardCompact } from "@/components/videos/video-card";
 import { WatchAgeRestricted } from "@/components/watch/watch-age-restricted";
 import { WatchChaptersSection } from "@/components/watch/watch-chapters-section";
 import { WatchCinemaProvider } from "@/components/watch/watch-cinema-context";
@@ -22,6 +21,11 @@ import { WatchMemos } from "@/components/watch/watch-memos";
 import { WatchPageGrid } from "@/components/watch/watch-page-grid";
 import { WatchPlayerMount } from "@/components/watch/watch-player-mount";
 import { WatchQueuePanel } from "@/components/watch/watch-queue-panel";
+import {
+  WatchLateSidebar,
+  WatchRelatedCards,
+  WatchRelatedSkeleton,
+} from "@/components/watch/watch-related-sidebar";
 import { WatchUpcomingLive } from "@/components/watch/watch-upcoming-live";
 import { WatchVideoUnavailable } from "@/components/watch/watch-video-unavailable";
 import { pickDefaultCaptionIndex } from "@/lib/caption-default";
@@ -40,7 +44,7 @@ import {
 } from "@/lib/watch-playback";
 import { watchUpNext } from "@/lib/watch-up-next";
 import { readWatchParams, type WatchParams } from "@/lib/youtube-url";
-import { watchHref, youtubeWatchHref } from "@/lib/yt-routes";
+import { youtubeWatchHref } from "@/lib/yt-routes";
 import { auth } from "@/server/auth";
 import { fetchLiveVideos, fetchVideoDetail } from "@/server/catalog";
 import type { UnifiedVideo, VideoDetail } from "@/server/catalog/types";
@@ -215,31 +219,41 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
   for (const v of detail?.relatedVideos ?? []) {
     if (v.videoId !== videoId) relatedMerged.set(v.videoId, v);
   }
-  let sidebarVideos = withoutBlockedChannels(
+  const sidebarVideos = withoutBlockedChannels(
     [...relatedMerged.values()],
     userSettings,
   ).slice(0, 20);
 
-  let sidebarFromFeedFallback = false;
-  // The related list only renders with a video detail; don't start optional
-  // feed work for error/blocked/upcoming states that discard it.
-  if (detail && sidebarVideos.length === 0) {
-    const feedVideosRaw = await optionalSidebarVideos(async () =>
-      isAuthed
-        ? (
-            await getRecommendations(db, userId, {
-              page: 1,
-              pageSize: 28,
-              region: feedRegion,
-            })
-          ).videos
-        : (await fetchLiveVideos({ limit: 28 })).videos,
-    );
-    sidebarVideos = feedVideosRaw
-      .filter((v) => v.videoId !== videoId)
-      .slice(0, 20);
-    sidebarFromFeedFallback = sidebarVideos.length > 0;
-  }
+  // The related list only renders with a video detail and when the sidebar is
+  // visible (the native app's side panel shows chapters only). Start the
+  // optional feed fallback once, but let it resolve separately under Suspense
+  // instead of holding the required detail/player shell behind its 3s bound.
+  const lateSidebarData =
+    detail && nativePanel !== "side" && sidebarVideos.length === 0
+      ? optionalSidebarVideos(async () =>
+          isAuthed
+            ? (
+                await getRecommendations(db, userId, {
+                  page: 1,
+                  pageSize: 28,
+                  region: feedRegion,
+                })
+              ).videos
+            : (await fetchLiveVideos({ limit: 28 })).videos,
+        ).then((feedVideosRaw) => {
+          const videos = feedVideosRaw
+            .filter((v) => v.videoId !== videoId)
+            .slice(0, 20);
+          return { videos, fromFeed: videos.length > 0 };
+        })
+      : null;
+  const nativeApp = isNativeAppUserAgent(h.get("user-agent"));
+  // The late fallback's first item updates the web player's Up next in place;
+  // the native shell ignores Up next and must not get a web player update.
+  const lateUpNext =
+    lateSidebarData && !nativeApp
+      ? lateSidebarData.then(({ videos }) => watchUpNext(videos))
+      : undefined;
   // The first visible related suggestion drives the player's Up next control and
   // end-of-video autoplay. Passing it explicitly keeps the watch queue intact.
   const upNext = watchUpNext(sidebarVideos);
@@ -317,39 +331,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       />
     ) : null;
   const relatedNode = detail ? (
-    <>
-      {sidebarVideos.length === 0 ? (
-        <p className="text-sm text-[hsl(var(--muted-foreground))]">
-          No related videos are available right now. Try again later.
-        </p>
-      ) : null}
-      <ul className="space-y-3">
-        {sidebarVideos.map((video) => (
-          <li key={video.videoId}>
-            <VideoCardCompact
-              href={watchHref(video.videoId)}
-              videoId={video.videoId}
-              title={video.title}
-              channelId={video.channelId}
-              channelName={video.channelName}
-              channelHref={
-                video.channelId
-                  ? `/channel/${encodeURIComponent(video.channelId)}`
-                  : undefined
-              }
-              channelAvatarUrl={video.channelAvatarUrl}
-              thumbnailUrl={video.thumbnailUrl}
-              durationSeconds={video.durationSeconds}
-              isLive={video.isLive}
-              isUpcoming={video.isUpcoming}
-              publishedText={video.publishedText}
-              showChannelAvatar={false}
-              size="large"
-            />
-          </li>
-        ))}
-      </ul>
-    </>
+    <WatchRelatedCards videos={sidebarVideos} />
   ) : null;
 
   return (
@@ -395,7 +377,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
             <WatchPlayerMount
               key={detail.videoId}
               isAuthed={isAuthed}
-              nativeApp={isNativeAppUserAgent(h.get("user-agent"))}
+              nativeApp={nativeApp}
               nativePanel={nativePanel !== null}
               channelName={detail.channelName}
               channelId={detail.channelId}
@@ -421,6 +403,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
               }
               autoplayNextDefault={userSettings?.autoplayNext}
               upNext={upNext}
+              lateUpNext={lateUpNext}
               sponsorBlockPrefs={
                 userSettings && !isLive
                   ? sponsorBlockPrefsFromAppSettings(userSettings)
@@ -601,14 +584,18 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
                   }}
                 />
               ) : null}
-              <h2 className="text-lg font-bold tracking-tight">
-                {sidebarFromFeedFallback
-                  ? "From your feed"
-                  : sidebarVideos.length > 0
-                    ? "Related"
-                    : "More to watch"}
-              </h2>
-              {relatedNode}
+              {lateSidebarData ? (
+                <Suspense fallback={<WatchRelatedSkeleton />}>
+                  <WatchLateSidebar data={lateSidebarData} />
+                </Suspense>
+              ) : (
+                <>
+                  <h2 className="text-lg font-bold tracking-tight">
+                    {sidebarVideos.length > 0 ? "Related" : "More to watch"}
+                  </h2>
+                  {relatedNode}
+                </>
+              )}
             </>
           )
         }

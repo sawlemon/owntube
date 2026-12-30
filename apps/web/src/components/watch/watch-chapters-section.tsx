@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect } from "react";
 import {
   type ScrubFramePreview,
   useScrubFramePreview,
@@ -66,25 +65,24 @@ function ChapterThumbnail({
   );
 }
 
-export function WatchChaptersSection({
+export function WatchChaptersSection(props: WatchChaptersSectionProps) {
+  if (props.chapters.length <= 1) return null;
+  return <WatchChaptersList {...props} />;
+}
+
+function WatchChaptersList({
   videoId,
   chapters,
   durationSeconds,
   storyboard,
   scrubPreviewStreamSrc,
 }: WatchChaptersSectionProps) {
-  const { frameAt, primeFrames, frameTick } = useScrubFramePreview({
+  const { frameAt, frameTick } = useScrubFramePreview({
     videoId,
     durationSeconds,
     storyboard,
     scrubPreviewStreamSrc,
   });
-
-  useEffect(() => {
-    primeFrames();
-  }, [primeFrames]);
-
-  if (chapters.length <= 1) return null;
 
   const duration =
     typeof durationSeconds === "number" && Number.isFinite(durationSeconds)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyDashManifestFailure,
+  classifyHlsManifestFailure,
   classifyManifestDenial,
 } from "@/lib/playback-denial";
 
@@ -90,5 +91,86 @@ describe("classifyDashManifestFailure", () => {
     expect(classifyDashManifestFailure({ code: 27, data: null })).toBeNull();
     expect(classifyDashManifestFailure("download")).toBeNull();
     expect(classifyDashManifestFailure(null)).toBeNull();
+  });
+});
+
+// hls.js 1.6.16 fatal manifest payload: `response.code` is the HTTP status,
+// the XHR in `networkDetails` carries the body in `responseText`.
+const MANIFEST_LOAD_ERROR = "manifestLoadError";
+const classifyHls = (error: unknown) =>
+  classifyHlsManifestFailure(error, MANIFEST_LOAD_ERROR);
+
+const hlsManifestError = (
+  status: number | undefined,
+  body: string | undefined,
+) => ({
+  type: "networkError",
+  details: "manifestLoadError",
+  fatal: true,
+  response: {
+    url: "http://localhost/media/v/SyntheticA1/master.m3u8?exp=1&sig=secret",
+    data: undefined,
+    code: status,
+  },
+  networkDetails: { responseText: body },
+});
+
+describe("classifyHlsManifestFailure", () => {
+  it("reads status and XHR body from the hls.js fatal payload", () => {
+    expect(
+      classifyHls(
+        hlsManifestError(
+          403,
+          JSON.stringify({ error: "bot-check", reason: "not a bot" }),
+        ),
+      ),
+    ).toBe("blocked");
+    expect(classifyHls(hlsManifestError(403, '{"error":"unplayable"}'))).toBe(
+      "blocked",
+    );
+    expect(classifyHls(hlsManifestError(429, "Too Many Requests"))).toBe(
+      "rate-limited",
+    );
+  });
+
+  it("prefers a structured response.data body when present", () => {
+    expect(
+      classifyHls({
+        ...hlsManifestError(403, undefined),
+        response: {
+          url: "http://localhost/media/v/SyntheticA1/master.m3u8",
+          code: 403,
+          data: { error: "unplayable" },
+        },
+      }),
+    ).toBe("blocked");
+  });
+
+  it("keeps plain 403 bad-signature and non-manifest failures generic", () => {
+    expect(classifyHls(hlsManifestError(403, "bad signature"))).toBeNull();
+    expect(classifyHls(hlsManifestError(403, ""))).toBeNull();
+    expect(classifyHls(hlsManifestError(403, undefined))).toBeNull();
+    // Native HLS and other engines expose no status/body to guess from.
+    expect(
+      classifyHls({
+        details: "manifestLoadError",
+        fatal: true,
+        networkDetails: null,
+      }),
+    ).toBeNull();
+    expect(
+      classifyHls({
+        ...hlsManifestError(403, JSON.stringify({ error: "bot-check" })),
+        details: "manifestParsingError",
+      }),
+    ).toBeNull();
+    expect(
+      classifyHls({
+        ...hlsManifestError(429, "slow down"),
+        details: "fragLoadError",
+      }),
+    ).toBeNull();
+    expect(classifyHls(null)).toBeNull();
+    expect(classifyHls("manifestLoadError")).toBeNull();
   });
 });
