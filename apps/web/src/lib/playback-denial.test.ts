@@ -23,9 +23,29 @@ describe("classifyManifestDenial", () => {
         JSON.stringify({ error: "bot-check", reason: "not a bot" }),
       ),
     ).toBe("blocked");
+    // The generic kind without refusal evidence is terminal but neutral.
     expect(classifyManifestDenial(403, { error: "unplayable" })).toBe(
-      "blocked",
+      "unplayable",
     );
+    expect(
+      classifyManifestDenial(403, {
+        error: "unplayable",
+        reason: "This content isn't available, try again later.",
+      }),
+    ).toBe("unplayable");
+    expect(
+      classifyManifestDenial(403, {
+        error: "unplayable",
+        reason: "It was blocked due to the claimed content by Believe Music.",
+      }),
+    ).toBe("unplayable");
+    // Only an evidenced rate-limit reason upgrades the generic kind.
+    expect(
+      classifyManifestDenial(403, {
+        error: "unplayable",
+        reason: "YouTube rate limited OwnTube (HTTP 429); try again later.",
+      }),
+    ).toBe("rate-limited");
   });
 
   it("classifies any 429 response as rate-limited", () => {
@@ -126,8 +146,19 @@ describe("classifyHlsManifestFailure", () => {
       ),
     ).toBe("blocked");
     expect(classifyHls(hlsManifestError(403, '{"error":"unplayable"}'))).toBe(
-      "blocked",
+      "unplayable",
     );
+    expect(
+      classifyHls(
+        hlsManifestError(
+          403,
+          JSON.stringify({
+            error: "unplayable",
+            reason: "YouTube rate limited OwnTube (HTTP 429); try again later.",
+          }),
+        ),
+      ),
+    ).toBe("rate-limited");
     expect(classifyHls(hlsManifestError(429, "Too Many Requests"))).toBe(
       "rate-limited",
     );
@@ -143,7 +174,7 @@ describe("classifyHlsManifestFailure", () => {
           data: { error: "unplayable" },
         },
       }),
-    ).toBe("blocked");
+    ).toBe("unplayable");
   });
 
   it("keeps plain 403 bad-signature and non-manifest failures generic", () => {

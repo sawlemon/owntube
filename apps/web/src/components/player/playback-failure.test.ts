@@ -57,6 +57,22 @@ describe("PlaybackFailure", () => {
       'href="https://www.youtube.com/watch?v=SyntheticA1"',
     );
     expect(rateLimited).not.toBe(blocked);
+
+    const generic = renderToStaticMarkup(
+      createElement(PlaybackFailure, {
+        videoId: VIDEO_ID,
+        denial: "unplayable",
+        offerYouTubeLink: true,
+      }),
+    );
+    expect(generic).toContain(
+      "YouTube isn&#x27;t playing this video right now. Try again in a while.",
+    );
+    expect(generic).not.toContain("refusing");
+    expect(generic).not.toContain("rate-limiting");
+    expect(generic).toContain(
+      'href="https://www.youtube.com/watch?v=SyntheticA1"',
+    );
   });
 });
 

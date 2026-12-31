@@ -18,9 +18,11 @@ const harness = vi.hoisted(() => ({
     sourceResumePlaying: boolean | undefined;
   }>,
   dashError: undefined as
-    | ((denial?: "blocked" | "rate-limited") => void)
+    | ((denial?: "blocked" | "rate-limited" | "unplayable") => void)
     | undefined,
-  playbackErrors: [] as Array<"blocked" | "rate-limited" | undefined>,
+  playbackErrors: [] as Array<
+    "blocked" | "rate-limited" | "unplayable" | undefined
+  >,
   hlsCalls: [] as Array<{
     src: string;
     startAt: number | undefined;
@@ -90,7 +92,9 @@ vi.mock("@/hooks/use-dash-playback", () => ({
     _streamKey: string,
     startAt: number | undefined,
     autoPlay: boolean,
-    onFatalError: ((denial?: "blocked" | "rate-limited") => void) | undefined,
+    onFatalError:
+      | ((denial?: "blocked" | "rate-limited" | "unplayable") => void)
+      | undefined,
     _cap: unknown,
     _fullscreen: unknown,
     sourceResumePlaying: boolean | undefined,
@@ -179,7 +183,7 @@ function baseProps(overrides: Record<string, unknown> = {}) {
     cinemaMode: false,
     onExitCinema: () => {},
     onToggleCinema: () => {},
-    onPlaybackError: (denial?: "blocked" | "rate-limited") => {
+    onPlaybackError: (denial?: "blocked" | "rate-limited" | "unplayable") => {
       harness.playbackErrors.push(denial);
     },
     autoplayNext: true,
@@ -324,8 +328,8 @@ describe("HlsVodBlock DASH failure fallback", () => {
     );
   });
 
-  it.each(["blocked", "rate-limited"] as const)(
-    "stops DASH fallback and surfaces a %s refusal without starting HLS",
+  it.each(["blocked", "rate-limited", "unplayable"] as const)(
+    "stops DASH fallback and surfaces a %s terminal failure without starting HLS",
     async (denial) => {
       const mounted = await mount(baseProps({ autoplay: true }));
       const video = mounted.video();

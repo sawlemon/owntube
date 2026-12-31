@@ -97,12 +97,23 @@ function throwIfUnplayable(d: GatewayVideoDetail): void {
         "YouTube is checking OwnTube for bots right now. Try again in a while.",
         "refusal",
       );
-    // YouTube refusing this client for now (rate limit, "try again later",
-    // a PO token), not a verdict on the video: the gateway does not keep it.
+    // The gateway's generic kind is a catchall, not proof of a client block:
+    // only an evidenced rate-limit reason is a refusal. A reason that is a
+    // verdict on the video keeps the ordinary unavailable panel; anything
+    // else (including a bare "try again later") stays a neutral temporary
+    // state. All three remain terminal here — the watch page renders them
+    // without re-asking, and the gateway does not keep transient answers.
     case "unplayable":
+      if (RATE_LIMITED_UNPLAYABLE_REASON.test(u.reason))
+        throw new UpstreamUnavailableError(
+          `YouTube is refusing OwnTube right now. Try again in a while. (${u.reason})`,
+          "refusal",
+        );
+      if (ORDINARY_UNPLAYABLE_REASON.test(u.reason))
+        throw new UpstreamVideoUnavailableError(u.reason, d.videoId);
       throw new UpstreamUnavailableError(
-        `YouTube is refusing OwnTube right now. Try again in a while. (${u.reason})`,
-        "refusal",
+        `${GENERIC_UNPLAYABLE_MESSAGE} (${u.reason})`,
+        "unplayable",
       );
     default:
       throw new UpstreamVideoUnavailableError(u.reason, d.videoId);
@@ -112,6 +123,28 @@ function throwIfUnplayable(d: GatewayVideoDetail): void {
 /** YouTube's reasons for a video that is gone for good (the gateway's 502 body). */
 const GONE_REASON =
   /video is unavailable|private video|has been removed|no longer available|account .*terminated|does not exist/i;
+
+/**
+ * Reasons under the gateway's generic `unplayable` kind that are verdicts on
+ * the video itself (gone, private, claimed, restricted) rather than evidence
+ * the client was refused; these keep the ordinary per-video unavailable
+ * panel. Everything else generic stays neutral (see `throwIfUnplayable`).
+ */
+const ORDINARY_UNPLAYABLE_REASON =
+  /video is unavailable|video is not available|this video is private|has been removed|no longer available|account .*terminated|does not exist|claimed content|copyright|blocked in your|not available in your|not available in this country|age-restricted|members-only/i;
+
+/**
+ * The one generic-`unplayable` reason that evidences a client rate limit:
+ * the gateway/youtube layer's own HTTP 429 or Retry-After answer. A bare
+ * "try again later" is ambiguous (it can be a video-scoped temporary
+ * answer) and deliberately does not qualify.
+ */
+const RATE_LIMITED_UNPLAYABLE_REASON =
+  /rate limited|too many requests|http 429/i;
+
+/** Neutral temporary copy for a generic UNPLAYABLE answer with no refusal evidence. */
+const GENERIC_UNPLAYABLE_MESSAGE =
+  "YouTube isn't playing this video right now. Try again in a while.";
 
 /** Whether a gateway error says the video itself is gone, not that YouTube is down. */
 export function isGoneVideoError(error: unknown): boolean {
@@ -124,8 +157,10 @@ export function isGoneVideoError(error: unknown): boolean {
  * A video's YouTube tags and category. A video that will not play for us
  * (age-restricted, members-only, blocked by a copyright claim) still answers
  * with what YouTube says about it; a removed or private one answers `gone`;
- * YouTube refusing OwnTube for now (a bot check, "try again later": no
- * description at all) throws, so the caller tries again later.
+ * an evidenced refusal with no description at all (a bot check, or a
+ * rate-limit reason) throws, so the caller tries again later. A generic
+ * unplayable reason without that evidence stays best-effort: topics are
+ * metadata, and claiming a refusal here would be unsupported.
  */
 export async function fetchVideoTopics(
   videoId: string,
@@ -139,9 +174,15 @@ export async function fetchVideoTopics(
     rethrow(error);
   }
   const described = (d.keywords?.length ?? 0) > 0 || Boolean(d.category);
+  if (!described && d.unplayable?.kind === "bot-check") {
+    throw new UpstreamUnavailableError(
+      `YouTube is refusing OwnTube right now. (${d.unplayable.reason})`,
+    );
+  }
   if (
     !described &&
-    (d.unplayable?.kind === "bot-check" || d.unplayable?.kind === "unplayable")
+    d.unplayable?.kind === "unplayable" &&
+    RATE_LIMITED_UNPLAYABLE_REASON.test(d.unplayable.reason)
   ) {
     throw new UpstreamUnavailableError(
       `YouTube is refusing OwnTube right now. (${d.unplayable.reason})`,

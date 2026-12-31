@@ -12,7 +12,9 @@ vi.hoisted(() => {
 const harness = vi.hoisted(() => ({
   // One entry per mounted HlsVodBlock (stream start), with its callbacks.
   blocks: [] as Array<{
-    onPlaybackError?: (denial?: "blocked" | "rate-limited") => void;
+    onPlaybackError?: (
+      denial?: "blocked" | "rate-limited" | "unplayable",
+    ) => void;
     onEnded?: () => void;
     shortsActive?: boolean;
   }>,
@@ -28,7 +30,7 @@ vi.mock("@/components/player/hls-vod-block", () => ({
     React.useEffect(() => {
       harness.blocks.push({
         onPlaybackError: props.onPlaybackError as
-          | ((denial?: "blocked" | "rate-limited") => void)
+          | ((denial?: "blocked" | "rate-limited" | "unplayable") => void)
           | undefined,
         onEnded: props.onEnded as (() => void) | undefined,
         shortsActive: props.shortsActive as boolean | undefined,

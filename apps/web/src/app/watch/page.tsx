@@ -169,6 +169,7 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
     | UpstreamUnavailableError
     | RateLimitExceededError
     | null = null;
+  let genericUnplayable: UpstreamUnavailableError | null = null;
   try {
     detail = await getWatchVideoDetail(input.videoId);
   } catch (error) {
@@ -186,6 +187,14 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
       // transport outage: render it here so the error boundary does not
       // automatically re-ask the refused request.
       upstreamBlocked = error;
+    } else if (
+      error instanceof UpstreamUnavailableError &&
+      error.kind === "unplayable"
+    ) {
+      // A generic UNPLAYABLE answer evidencing neither a client block nor a
+      // per-video restriction: also terminal here, so the auto-retrying
+      // error boundary never re-asks it, but shown in neutral wording.
+      genericUnplayable = error;
     } else {
       throw error;
     }
@@ -309,7 +318,9 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
         ? "Video unavailable"
         : upstreamBlocked
           ? "Blocked by YouTube"
-          : "Live stream");
+          : genericUnplayable
+            ? "Video unavailable"
+            : "Live stream");
   const youtubeWatchUrl = youtubeWatchHref(videoId, { t: startAtSeconds });
   const upstreamBlockedMessage =
     upstreamBlocked instanceof RateLimitExceededError
@@ -372,6 +383,13 @@ export default async function WatchPage({ searchParams }: WatchPageProps) {
               }
               watchHref={youtubeWatchUrl}
               blocked
+            />
+          ) : genericUnplayable ? (
+            <WatchVideoUnavailable
+              title={pageTitle}
+              message={genericUnplayable.message}
+              watchHref={youtubeWatchUrl}
+              temporary
             />
           ) : videoPayload && detail ? (
             <WatchPlayerMount

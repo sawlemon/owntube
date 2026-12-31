@@ -11,6 +11,7 @@ import {
 import { fetchShortsFeed } from "@/server/catalog/shorts";
 import { UpstreamLiveUpcomingError } from "@/server/errors/upstream-live-upcoming";
 import { UpstreamUnavailableError } from "@/server/errors/upstream-unavailable";
+import { UpstreamVideoUnavailableError } from "@/server/errors/upstream-video-unavailable";
 
 const UC = "UCuAXFkgsw1L7xaCfnd5JJOw";
 
@@ -115,7 +116,7 @@ describe("catalog", () => {
     expect(error.premiereTimestamp).toBe(2_000_000_000);
   });
 
-  it("reports YouTube refusing OwnTube for now as an explicit refusal, not an unavailable video", async () => {
+  it("keeps an ambiguous try-again-later unplayable neutral, not a refusal", async () => {
     gateway(() => ({
       body: {
         ...summary("jNQXAC9IVRw"),
@@ -130,11 +131,66 @@ describe("catalog", () => {
         },
       },
     }));
-    const refusal = await fetchVideoDetail({ videoId: "jNQXAC9IVRw" }).catch(
+    const generic = await fetchVideoDetail({ videoId: "jNQXAC9IVRw" }).catch(
+      (e) => e,
+    );
+    expect(generic).toBeInstanceOf(UpstreamUnavailableError);
+    expect(generic.kind).toBe("unplayable");
+    expect(generic.message).toContain(
+      "YouTube isn't playing this video right now.",
+    );
+    expect(generic.message).not.toContain("refusing OwnTube");
+    expect(generic.message).toContain(
+      "This content isn't available, try again later.",
+    );
+  });
+
+  it("keeps an evidenced rate-limit unplayable as an explicit refusal", async () => {
+    gateway(() => ({
+      body: {
+        ...summary("ratelimit01"),
+        description: "",
+        keywords: [],
+        captions: [],
+        chapters: [],
+        related: [],
+        unplayable: {
+          kind: "unplayable",
+          reason: "YouTube rate limited OwnTube (HTTP 429); try again later.",
+        },
+      },
+    }));
+    const refusal = await fetchVideoDetail({ videoId: "ratelimit01" }).catch(
       (e) => e,
     );
     expect(refusal).toBeInstanceOf(UpstreamUnavailableError);
     expect(refusal.kind).toBe("refusal");
+    expect(refusal.message).toContain("refusing OwnTube");
+  });
+
+  it("keeps per-video unplayable reasons in the ordinary unavailable state", async () => {
+    for (const reason of [
+      "This video is not available",
+      "It was blocked due to the claimed content by Believe Music.",
+      "This video is private",
+    ]) {
+      gateway(() => ({
+        body: {
+          ...summary("ordinary001"),
+          description: "",
+          keywords: [],
+          captions: [],
+          chapters: [],
+          related: [],
+          unplayable: { kind: "unplayable", reason },
+        },
+      }));
+      const unavailable = await fetchVideoDetail({
+        videoId: "ordinary001",
+      }).catch((e) => e);
+      expect(unavailable).toBeInstanceOf(UpstreamVideoUnavailableError);
+      expect(unavailable.reason).toBe(reason);
+    }
   });
 
   it("marks a bot-check playability refusal as an explicit refusal", async () => {
@@ -206,11 +262,13 @@ describe("catalog", () => {
       tags: ["anirudh", "film song"],
       category: undefined,
     });
-    // No description at all: YouTube refusing OwnTube, try again later.
+    // No description, but the reason is a per-video claim, not a client
+    // refusal: topics stay best-effort instead of throwing a refusal.
     gateway(() => ({ body: detail([]) }));
-    await expect(fetchVideoTopics("KJwsFI1i8Eg")).rejects.toBeInstanceOf(
-      UpstreamUnavailableError,
-    );
+    await expect(fetchVideoTopics("KJwsFI1i8Eg")).resolves.toEqual({
+      tags: [],
+      category: undefined,
+    });
   });
 
   it("sends detail priority and keeps cache-only with priority", async () => {
