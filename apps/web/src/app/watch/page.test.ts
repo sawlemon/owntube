@@ -557,6 +557,32 @@ describe("Watch page upstream outcome handling", () => {
     expect(trpcPrefetch.createServerSideHelpers).not.toHaveBeenCalled();
   });
 
+  it("renders a generic unplayable terminally without claiming a block", async () => {
+    vi.mocked(fetchVideoDetail).mockRejectedValue(
+      new UpstreamUnavailableError(
+        "YouTube isn't playing this video right now. Try again in a while. (This content isn't available, try again later.)",
+        "unplayable",
+      ),
+    );
+    vi.mocked(fetchLiveVideos).mockResolvedValue({ videos: [] });
+
+    const tree = await renderWatchPage({ v: VIDEO_ID });
+    const unavailable = findUnavailable(tree);
+
+    expect(unavailable?.props.title).toBe("Video unavailable");
+    expect(unavailable?.props.message).toContain(
+      "YouTube isn't playing this video right now.",
+    );
+    expect(unavailable?.props.message).not.toContain("refusing OwnTube");
+    expect(unavailable?.props.blocked).toBeUndefined();
+    expect(unavailable?.props.temporary).toBe(true);
+    expect(unavailable?.props.watchHref).toBe(
+      `https://www.youtube.com/watch?v=${VIDEO_ID}`,
+    );
+    expect(fetchVideoDetail).toHaveBeenCalledTimes(1);
+    expect(fetchLiveVideos).not.toHaveBeenCalled();
+  });
+
   it("still throws ambiguous transport failures to the existing error boundary", async () => {
     const outage = new UpstreamUnavailableError(
       "YouTube is unavailable right now. Try again later.",

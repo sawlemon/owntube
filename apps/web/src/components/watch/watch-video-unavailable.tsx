@@ -5,6 +5,11 @@ type WatchVideoUnavailableProps = {
   watchHref?: string;
   /** YouTube refused OwnTube's request (bot check / rate limit), not the video itself. */
   blocked?: boolean;
+  /**
+   * A generic temporary answer evidencing neither a client block nor a
+   * per-video restriction; neutral wording, no instance-health hints.
+   */
+  temporary?: boolean;
 };
 
 /**
@@ -13,12 +18,14 @@ type WatchVideoUnavailableProps = {
  * WatchAgeRestricted; a different instance won't do better, so no
  * instance-health hints here. `blocked` covers an explicit refusal of
  * OwnTube's request (bot check, rate limit), which no automatic re-ask helps.
+ * `temporary` covers a generic UNPLAYABLE answer with no such evidence.
  */
 export function WatchVideoUnavailable({
   title,
   message,
   watchHref,
   blocked = false,
+  temporary = false,
 }: WatchVideoUnavailableProps) {
   return (
     <div className="ot-surface-card flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-[var(--radius-card)] border border-[hsl(var(--border))] bg-[hsl(var(--muted)_/_0.45)] px-6 py-10 text-center">
@@ -36,7 +43,9 @@ export function WatchVideoUnavailable({
       <p className="m-0 max-w-lg text-xs text-[hsl(var(--muted-foreground))]">
         {blocked
           ? "YouTube is refusing this request from OwnTube — retrying right away won't help. Try OwnTube again later, or watch it on YouTube."
-          : "This is YouTube's answer for this video — the uploader or YouTube restricts it, so switching instances won't help."}
+          : temporary
+            ? "YouTube isn't playing this video right now. Try OwnTube again later, or watch it on YouTube."
+            : "This is YouTube's answer for this video — the uploader or YouTube restricts it, so switching instances won't help."}
       </p>
       {watchHref ? (
         <a

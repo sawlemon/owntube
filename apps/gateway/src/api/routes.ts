@@ -14,6 +14,11 @@ import { recordGatewayRefusalCooldown } from "@owntube/youtube/metrics";
 import type { MusicCatalog } from "@owntube/youtube/music";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
+import {
+  logRefusal,
+  noopRefusalLogger,
+  type RefusalLogger,
+} from "../refusal-diagnostics.ts";
 import { type CacheMode, NotCached, TtlCache } from "./cache.ts";
 import type { CacheStore } from "./store.ts";
 
@@ -141,6 +146,8 @@ export function apiRoutes(
   store?: CacheStore,
   music?: MusicCatalog,
   kids?: KidsCatalog,
+  /** Refusal diagnostics sink; the gateway process wires its stderr log. */
+  logRefusalEvent: RefusalLogger = noopRefusalLogger,
 ): Hono {
   const app = new Hono();
   const cache = new TtlCache(store ? { store } : {});
@@ -261,7 +268,11 @@ export function apiRoutes(
     lastRefusalAt !== undefined &&
     Date.now() - lastRefusalAt < REFUSAL_COOLDOWN;
 
-  const answer = async (c: Context, work: () => Promise<unknown>) => {
+  const answer = async (
+    c: Context,
+    work: () => Promise<unknown>,
+    refusal?: (detail: VideoDetail) => void,
+  ) => {
     try {
       return c.json(await work());
     } catch (error) {
@@ -271,6 +282,10 @@ export function apiRoutes(
         return c.json({ error: "rate limited", reason: error.message }, 429);
       // Nothing better on hand: show YouTube's answer, but keep none of it.
       if (error instanceof TransientRefusal) {
+        // One diagnostics line at the moment the refusal is actually
+        // returned (a cached or stale page served instead logs nothing);
+        // the caller decides whether it was synthesized in the cooldown.
+        refusal?.(error.detail);
         if (!inRefusalCooldown()) {
           const at = Date.now();
           lastRefusalAt = at;
@@ -313,7 +328,25 @@ export function apiRoutes(
     const asked = c.req.query("cache");
     const mode: CacheMode =
       asked === "only" || asked === "refresh" ? asked : "normal";
-    return answer(c, () => videoPage(id, mode, priority));
+    // Whether this ask is answered from the refusal cooldown's kept refusal
+    // (background priority, nothing on hand) is decided before the load:
+    // a fresh asker's own refusal is what starts the cooldown, so reading
+    // it on return would mislabel the first event. An interactive ask
+    // during the cooldown still asks upstream, so it stays `gateway`; a
+    // `cache=only` miss returns NotCached and never reaches the logger.
+    const synthesized = priority === "background" && inRefusalCooldown();
+    return answer(
+      c,
+      () => videoPage(id, mode, priority),
+      (detail) =>
+        logRefusal(logRefusalEvent, {
+          stage: "detail",
+          kind: detail.unplayable?.kind ?? "unknown",
+          reason: detail.unplayable?.reason,
+          priority,
+          cooldown: synthesized,
+        }),
+    );
   });
 
   // Summaries for a list of ids (queue, history, saved, playlists). Always

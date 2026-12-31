@@ -13,6 +13,12 @@ import type {
   VideoTrack,
 } from "@owntube/playback/tracks";
 import { type Context, Hono } from "hono";
+import {
+  emitRefusal,
+  noopRefusalLogger,
+  type RefusalLogger,
+  refusalCategory,
+} from "../refusal-diagnostics.ts";
 import { selectDashFamily } from "./dash-family.ts";
 import {
   findTrack,
@@ -138,6 +144,8 @@ function liveSegmentType(session: PlaybackSession, itag: string): string {
 export function mediaRoutes(
   sessions: PlaybackSessions,
   signingKey: string,
+  /** Refusal diagnostics sink; the gateway process wires its stderr log. */
+  logRefusalEvent: RefusalLogger = noopRefusalLogger,
 ): Hono {
   const app = new Hono();
 
@@ -163,6 +171,18 @@ export function mediaRoutes(
       session = await sessions.create(videoId);
     } catch (error) {
       if (error instanceof Unavailable) {
+        // One diagnostics line at the moment the refusal is actually
+        // returned; the reason text itself is never logged.
+        emitRefusal(logRefusalEvent, {
+          kind: error.unplayable.kind,
+          stage: "manifest",
+          category: refusalCategory(
+            error.unplayable.kind,
+            error.unplayable.reason,
+          ),
+          origin: "gateway",
+          priority: "interactive",
+        });
         return c.json(
           { error: error.unplayable.kind, reason: error.unplayable.reason },
           STATUS_FOR[error.unplayable.kind],

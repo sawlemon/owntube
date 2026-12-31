@@ -8,7 +8,9 @@ export function playbackFailureMessage(denial?: PlaybackDenial): string {
     ? "YouTube is refusing OwnTube right now. Try again in a while."
     : denial === "rate-limited"
       ? "YouTube is rate-limiting OwnTube right now. Try again in a while."
-      : "OwnTube couldn't load this stream.";
+      : denial === "unplayable"
+        ? "YouTube isn't playing this video right now. Try again in a while."
+        : "OwnTube couldn't load this stream.";
 }
 
 /**

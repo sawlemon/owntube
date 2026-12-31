@@ -4,15 +4,26 @@
  * Kept separate from transport, decode and unsupported failures: only a
  * structured gateway refusal or an HTTP 429 proves the source itself was
  * denied. Guessing from a native media error would hide real transient faults.
+ *
+ * `"unplayable"` is the gateway's generic kind: terminal for this source
+ * like a denial (starting the other engine asks the same refused source),
+ * but evidencing neither a client block nor a per-video restriction, so
+ * panels word it neutrally.
  */
-export type PlaybackDenial = "blocked" | "rate-limited";
+export type PlaybackDenial = "blocked" | "rate-limited" | "unplayable";
 
 /**
  * Explicit refusal kinds in the gateway's media-route JSON body
  * (`{ error: kind, reason }`). Video-specific answers such as login-required
  * or age-restricted are not refusals of OwnTube and keep the normal path.
+ * The generic `unplayable` kind is terminal but not, by itself, a refusal:
+ * only an evidenced rate-limit reason upgrades it to `"rate-limited"`.
  */
-const REFUSAL_ERROR_KINDS = new Set(["bot-check", "unplayable"]);
+const REFUSAL_ERROR_KINDS = new Set(["bot-check"]);
+
+/** The generic kind's reason that evidences a client rate limit (own HTTP 429 / Retry-After answers). */
+const RATE_LIMITED_UNPLAYABLE_REASON =
+  /rate limited|too many requests|http 429/i;
 
 /** dash.js `Errors.DOWNLOAD_ERROR_ID_MANIFEST_CODE` in the installed 5.2.0. */
 const DASH_MANIFEST_DOWNLOAD_ERROR_CODE = 25;
@@ -56,10 +67,16 @@ export function classifyManifestDenial(
 ): PlaybackDenial | null {
   if (status === 429) return "rate-limited";
   if (status !== 403) return null;
-  const error = parseJsonObject(body)?.error;
-  return typeof error === "string" && REFUSAL_ERROR_KINDS.has(error)
-    ? "blocked"
-    : null;
+  const parsed = parseJsonObject(body);
+  const error = parsed?.error;
+  if (typeof error !== "string") return null;
+  if (REFUSAL_ERROR_KINDS.has(error)) return "blocked";
+  if (error !== "unplayable") return null;
+  const reason = parsed?.reason;
+  return typeof reason === "string" &&
+    RATE_LIMITED_UNPLAYABLE_REASON.test(reason)
+    ? "rate-limited"
+    : "unplayable";
 }
 
 /** Whether a dash.js error is the terminal manifest-load failure. */
