@@ -1,5 +1,6 @@
 import type { Catalog } from "@owntube/youtube/catalog";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetRefusalDiagnostics } from "../refusal-diagnostics.ts";
 import { apiRoutes } from "./routes.ts";
 
 const KEY = "k".repeat(32);
@@ -239,5 +240,87 @@ describe("/api/videos", () => {
     expect(bg.status).toBe(200);
     expect(((await bg.json()) as { title: string }).title).toBe(`${A}:v1`);
     expect(state.videoCalls.map((c) => c.id)).toEqual([A, B]);
+  });
+
+  it("logs a refusal diagnostics line only when a refusal is returned, without any canary", async () => {
+    resetRefusalDiagnostics();
+    const { catalog, state } = fakeCatalog();
+    const lines: string[] = [];
+    const app = apiRoutes(catalog, KEY, undefined, undefined, undefined, (l) =>
+      lines.push(l),
+    );
+    // A normal page logs nothing.
+    await app.request(`/api/video/${A}`, auth);
+    expect(lines).toEqual([]);
+    // past TTL, a refusal with a stale page on hand serves the stale page:
+    // nothing is returned but a cached success, so nothing is logged.
+    vi.setSystemTime(61 * 60_000);
+    state.refusing = true;
+    const stale = await app.request(`/api/video/${A}`, auth);
+    expect(((await stale.json()) as { title: string }).title).toBe(`${A}:v1`);
+    expect(lines).toEqual([]);
+    // Nothing on hand (B): the refusal itself is returned -> one line, and
+    // the response contract is unchanged (the reason still goes to the API
+    // caller, just never to the diagnostics sink).
+    const refused = await app.request(`/api/video/${B}`, auth);
+    expect(refused.status).toBe(200);
+    expect(
+      ((await refused.json()) as { unplayable: { reason: string } }).unplayable
+        .reason,
+    ).toContain("try again later");
+    expect(lines).toEqual([
+      JSON.stringify({
+        event: "gateway_refusal",
+        stage: "detail",
+        category: "unplayable",
+        origin: "gateway",
+        priority: "interactive",
+      }),
+    ]);
+    expect(lines[0]).not.toContain(B);
+    expect(lines[0]).not.toContain("try again later");
+    // The refusal started the cooldown: on a fresh app (nothing cached for
+    // either id), a background ask with nothing on hand is answered from the
+    // kept refusal without asking upstream, and that synthesized answer
+    // logs with origin=cooldown.
+    resetRefusalDiagnostics();
+    const fresh = fakeCatalog();
+    fresh.state.refusing = true;
+    const freshLines: string[] = [];
+    const freshApp = apiRoutes(
+      fresh.catalog,
+      KEY,
+      undefined,
+      undefined,
+      undefined,
+      (l) => freshLines.push(l),
+    );
+    await freshApp.request(`/api/video/${B}`, auth);
+    expect(freshLines).toEqual([
+      JSON.stringify({
+        event: "gateway_refusal",
+        stage: "detail",
+        category: "unplayable",
+        origin: "gateway",
+        priority: "interactive",
+      }),
+    ]);
+    const calls = fresh.state.videoCalls.length;
+    const bg = await freshApp.request(
+      `/api/video/${A}?priority=background`,
+      auth,
+    );
+    expect(bg.status).toBe(200);
+    expect(fresh.state.videoCalls).toHaveLength(calls);
+    expect(freshLines[1]).toBe(
+      JSON.stringify({
+        event: "gateway_refusal",
+        stage: "detail",
+        category: "unplayable",
+        origin: "cooldown",
+        priority: "background",
+      }),
+    );
+    expect(freshLines).toHaveLength(2);
   });
 });

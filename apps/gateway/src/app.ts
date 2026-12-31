@@ -10,6 +10,10 @@ import { mediaCors } from "./media/cors.ts";
 import { imageRoutes } from "./media/images.ts";
 import { mediaRoutes } from "./media/routes.ts";
 import type { PlaybackSessions } from "./media/sessions.ts";
+import {
+  noopRefusalLogger,
+  type RefusalLogger,
+} from "./refusal-diagnostics.ts";
 
 export interface AppDeps {
   sessions: PlaybackSessions;
@@ -22,6 +26,8 @@ export interface AppDeps {
   metadataStore?: CacheStore;
   signingKey: string;
   images: { cacheDir: string; fetch: typeof globalThis.fetch };
+  /** Refusal diagnostics sink; the gateway process wires its stderr log. */
+  logRefusalEvent?: RefusalLogger;
 }
 
 /** Builds the HTTP app. Kept free of listening/process concerns so tests can call it directly. */
@@ -33,7 +39,8 @@ export function createApp(deps: AppDeps): Hono {
   // CORS first: it answers the preflight before anything else runs.
   app.use("/media/*", mediaCors());
   app.use("/media/*", compressText());
-  app.route("/", mediaRoutes(deps.sessions, deps.signingKey));
+  const logRefusalEvent = deps.logRefusalEvent ?? noopRefusalLogger;
+  app.route("/", mediaRoutes(deps.sessions, deps.signingKey, logRefusalEvent));
   app.route("/", imageRoutes(deps.images));
   // The web app's catalogue API, authenticated with the same shared key.
   app.route(
@@ -44,6 +51,7 @@ export function createApp(deps: AppDeps): Hono {
       deps.metadataStore,
       deps.music,
       deps.kids,
+      logRefusalEvent,
     ),
   );
   return app;

@@ -15,6 +15,7 @@ import { loadConfig } from "./config.ts";
 import { pruneImages } from "./media/images.ts";
 import { diskProgressiveStore } from "./media/progressive-store.ts";
 import { PlaybackSessions } from "./media/sessions.ts";
+import { stderrRefusalLogger } from "./refusal-diagnostics.ts";
 
 const config = loadConfig();
 quietYouTubeJsLogs();
@@ -68,6 +69,8 @@ const app = createApp({
   metadataStore,
   signingKey: config.signingKey,
   images: { cacheDir: imageCacheDir, fetch: egress.fetch(sourceAddress) },
+  // Refusal diagnostics go to the same stderr log as everything else.
+  logRefusalEvent: stderrRefusalLogger,
 });
 setInterval(() => {
   metadataStore.prune(Date.now(), 100_000);
