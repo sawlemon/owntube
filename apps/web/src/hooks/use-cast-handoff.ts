@@ -255,6 +255,10 @@ export function useCastHandoff(
       setVolume: (v: number) => {
         el.volume = Math.min(1, Math.max(0, v));
       },
+      adjustVolume: (delta: number) => {
+        const base = el.muted ? 0 : el.volume;
+        el.volume = Math.min(1, Math.max(0, base + delta));
+      },
       toggleMuted: () => {
         el.muted = !el.muted;
       },

@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   AUTOPLAY_MUTED_EVENT,
   autoplayWithMutedFallback,
+  clearAutoplayMuted,
+  isAutoplayMuted,
+  retryAutoplayMuted,
 } from "@/lib/autoplay-muted";
 
 /** A media element whose play() is refused while `refuse(muted)` says so. */
@@ -66,5 +69,68 @@ describe("autoplayWithMutedFallback", () => {
     expect(el.muted).toBe(true);
     expect(el.plays).toBe(1);
     expect(events).toEqual([]);
+  });
+
+  it("does not announce the fallback when the element went audible while play() was pending", async () => {
+    const { el, events, media } = fakeMedia(() => null);
+    let resolvePlay: (() => void) | null = null;
+    const settlePlay = () => {
+      resolvePlay?.();
+    };
+    el.play = () =>
+      new Promise<void>((resolve) => {
+        resolvePlay = resolve;
+      });
+    const pending = retryAutoplayMuted(media);
+    expect(el.muted).toBe(true);
+    // Unmuted behind the retry's back while its play() is still pending.
+    el.muted = false;
+    settlePlay();
+    await pending;
+    expect(el.muted).toBe(false);
+    expect(events).toEqual([]);
+    expect(isAutoplayMuted(media)).toBe(false);
+  });
+
+  it("does not undo an explicit user mute when its own play() rejects late", async () => {
+    const { el, events, media } = fakeMedia(() => null);
+    let rejectPlay: ((err: Error) => void) | null = null;
+    const failPlay = (err: Error) => rejectPlay?.(err);
+    el.play = () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectPlay = reject;
+      });
+    const pending = retryAutoplayMuted(media);
+    expect(el.muted).toBe(true);
+    // The viewer takes over (explicit mute) while play() is pending: the
+    // fallback marker is cleared, so the late rejection must leave their
+    // mute alone instead of forcing `muted = false`.
+    clearAutoplayMuted(media);
+    failPlay(Object.assign(new Error("nope"), { name: "NotAllowedError" }));
+    await pending;
+    expect(el.muted).toBe(true);
+    expect(events).toEqual([]);
+    expect(isAutoplayMuted(media)).toBe(false);
+  });
+
+  it("clears its bookkeeping when its own play() fails (element left unmuted for the next retry)", async () => {
+    const { el, events, media } = fakeMedia(() => null);
+    let rejectPlay: ((err: Error) => void) | null = null;
+    const failPlay = (err: Error) => rejectPlay?.(err);
+    el.play = () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectPlay = reject;
+      });
+    const pending = retryAutoplayMuted(media);
+    expect(el.muted).toBe(true);
+    expect(isAutoplayMuted(media)).toBe(true);
+    failPlay(Object.assign(new Error("nope"), { name: "NotAllowedError" }));
+    await pending;
+    // The documented contract: leaves the element unmuted again when even
+    // muted playback is refused, and clears the fallback bookkeeping so a
+    // later retry can take ownership again.
+    expect(el.muted).toBe(false);
+    expect(events).toEqual([]);
+    expect(isAutoplayMuted(media)).toBe(false);
   });
 });

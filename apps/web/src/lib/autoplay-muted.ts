@@ -44,9 +44,21 @@ export function retryAutoplayMuted(el: HTMLMediaElement): Promise<void> {
   autoplayMuted.add(el);
   return el.play().then(
     () => {
-      el.dispatchEvent(new Event(AUTOPLAY_MUTED_EVENT));
+      // play() resolved asynchronously: the element may have been unmuted
+      // behind our back while it was pending. Only announce the fallback
+      // while the element is still actually muted by it — a late event
+      // would resurrect the muted icon/prompt over audible playback.
+      if (el.muted && autoplayMuted.has(el)) {
+        el.dispatchEvent(new Event(AUTOPLAY_MUTED_EVENT));
+      } else {
+        autoplayMuted.delete(el);
+      }
     },
     () => {
+      // Only ours to undo while our marker is still the active one: if the
+      // viewer (or the adapter) took over the mute state while play() was
+      // pending, a late rejection must not undo their explicit change.
+      if (!autoplayMuted.has(el)) return;
       autoplayMuted.delete(el);
       el.muted = false;
     },

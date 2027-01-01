@@ -32,6 +32,13 @@ export type PlayerAdapter = {
    * below it, and the bar follows what is actually heard.
    */
   volume: number;
+  /**
+   * Step the audible output by `delta` UI from its live effective level
+   * (read off the element at call time, not a render snapshot), so rapid
+   * repeats — including two keydowns before a re-render — accumulate.
+   * The rendered `volume` and this read the same element gain.
+   */
+  adjustVolume(delta: number): void;
   muted: boolean;
   /**
    * Muted only because the browser refused unmuted autoplay (see
