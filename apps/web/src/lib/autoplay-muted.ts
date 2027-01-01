@@ -7,6 +7,12 @@
  * at 0:00 until the viewer touched it. Like YouTube, start it muted instead and
  * offer to unmute: the element dispatches `AUTOPLAY_MUTED_EVENT`, which the
  * player adapter turns into a "Tap to unmute" prompt.
+ *
+ * Ordinary Watch does NOT use that fallback (see `autoplaySoundOn`): the
+ * viewer clicked the card, so a policy refusal must leave the video paused
+ * at their saved sound — their next Play press is a fresh gesture that
+ * starts it audible. The muted fallback remains for Shorts/mini, whose
+ * feeds scroll and would otherwise sit paused.
  */
 
 /** Dispatched on the media element after it started muted because of the policy. */
@@ -73,5 +79,23 @@ export function retryAutoplayMuted(el: HTMLMediaElement): Promise<void> {
 export function autoplayWithMutedFallback(el: HTMLMediaElement): Promise<void> {
   return el.play().catch((err: unknown) => {
     if (isAutoplayPolicyError(err)) return retryAutoplayMuted(el);
+  });
+}
+
+/**
+ * `el.play()` for ordinary Watch autoplay: exactly one attempt at the
+ * element's current (unmuted, saved-volume) state. Never mutes and never
+ * retries — a `NotAllowedError` leaves the element paused and unmuted, so
+ * the viewer's next explicit Play (a real gesture) starts it with sound at
+ * their existing level instead of a second unmute tap. An element the
+ * viewer already muted / set to zero gain is untouched beyond the attempt:
+ * its `muted` flag and gain are preserved, so a policy-allowed play stays
+ * silent exactly as chosen. Never rejects.
+ */
+export function autoplaySoundOn(el: HTMLMediaElement): Promise<void> {
+  return el.play().catch(() => {
+    // Policy refusal (or aborted load): stay paused at the saved sound —
+    // no forced mute, no muted retry. The existing play control is the
+    // gesture that retries, in the same call stack.
   });
 }

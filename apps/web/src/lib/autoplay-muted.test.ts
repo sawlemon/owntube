@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTOPLAY_MUTED_EVENT,
+  autoplaySoundOn,
   autoplayWithMutedFallback,
   clearAutoplayMuted,
   isAutoplayMuted,
@@ -12,6 +13,7 @@ function fakeMedia(refuse: (muted: boolean) => string | null) {
   const events: string[] = [];
   const el = {
     muted: false,
+    volume: 1,
     plays: 0,
     play() {
       el.plays += 1;
@@ -27,6 +29,73 @@ function fakeMedia(refuse: (muted: boolean) => string | null) {
   };
   return { el, events, media: el as unknown as HTMLMediaElement };
 }
+
+describe("autoplaySoundOn (ordinary Watch)", () => {
+  it("plays unmuted at the saved level when the browser allows it", async () => {
+    const { el, events, media } = fakeMedia(() => null);
+    el.volume = 0.48;
+    await autoplaySoundOn(media);
+    expect(el.muted).toBe(false);
+    expect(el.volume).toBe(0.48);
+    expect(el.plays).toBe(1);
+    expect(events).toEqual([]);
+    expect(isAutoplayMuted(media)).toBe(false);
+  });
+
+  it("policy refusal: one attempt, no muted retry, stays paused/unmuted", async () => {
+    const { el, events, media } = fakeMedia((muted) =>
+      muted ? null : "NotAllowedError",
+    );
+    el.volume = 0.48;
+    await autoplaySoundOn(media);
+    expect(el.plays).toBe(1);
+    expect(el.muted).toBe(false);
+    expect(el.volume).toBe(0.48);
+    expect(events).toEqual([]);
+    expect(isAutoplayMuted(media)).toBe(false);
+  });
+
+  it("the press after a refusal plays with sound (gesture now allowed)", async () => {
+    let refuse = (muted: boolean) => (muted ? null : "NotAllowedError");
+    const { el, media } = fakeMedia((m) => refuse(m));
+    el.volume = 0.48;
+    await autoplaySoundOn(media);
+    expect(el.muted).toBe(false);
+    // The click itself is the gesture: the browser now allows unmuted play.
+    refuse = () => null;
+    await media.play();
+    expect(el.muted).toBe(false);
+    expect(el.volume).toBe(0.48);
+    expect(el.plays).toBe(2);
+  });
+
+  it("preserves an intentional mute: no audible playback, flag kept", async () => {
+    const { el, media } = fakeMedia(() => null);
+    el.muted = true;
+    el.volume = 0.48;
+    await autoplaySoundOn(media);
+    expect(el.muted).toBe(true);
+    expect(el.volume).toBe(0.48);
+    expect(el.plays).toBe(1);
+  });
+
+  it("preserves zero volume: no audible playback, gain kept", async () => {
+    const { el, media } = fakeMedia(() => null);
+    el.volume = 0;
+    await autoplaySoundOn(media);
+    expect(el.muted).toBe(false);
+    expect(el.volume).toBe(0);
+    expect(el.plays).toBe(1);
+  });
+
+  it("other failures are left paused without muting", async () => {
+    const { el, events, media } = fakeMedia(() => "AbortError");
+    await autoplaySoundOn(media);
+    expect(el.muted).toBe(false);
+    expect(el.plays).toBe(1);
+    expect(events).toEqual([]);
+  });
+});
 
 describe("autoplayWithMutedFallback", () => {
   it("plays unmuted when the browser allows it", async () => {

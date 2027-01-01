@@ -27,7 +27,7 @@ It's a solo side-project. Code is meant to stay maintainable by one person, so t
 - Playback: 1080p stays eligible in DASH, the most efficient codec at the chosen resolution (Best mode included), native audio at every speed, no silent video after switching tabs, and mute intent preserved on tab return.
 - Like/dislike on the action row; comments collapsed on phones.
 - **Up next** autoplays the first visible related video after the current one ends; it does not replace the watch queue.
-- If the browser blocks autoplay with sound, playback starts muted and shows an Unmute button. Video menus open above nearby cards without being clipped.
+- Clicking a video starts it at your saved volume when the browser allows it. If the policy refuses sound, the video waits paused at that volume; press Play and it starts with sound, no separate unmute needed. Shorts still start muted so the feed can scroll. Video menus open above nearby cards without being clipped.
 - **SponsorBlock** has per-category actions and coloured timeline markers; a skip is retried if the player does not land at the target time.
 - Cold watch pages no longer wait for optional metadata before loading the video. Transient YouTube player bot checks are retried with a fresh session.
 

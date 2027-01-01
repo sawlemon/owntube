@@ -109,7 +109,11 @@ export function LiveBlock({
   }, []);
 
   // Autoplay is the effect below (and the hook itself after an idle resume);
-  // no start time, so playback joins at the live edge.
+  // no start time, so playback joins at the live edge. The mount attempt
+  // goes through adapter.play() below, which makes one sound-on attempt and
+  // stays paused on a policy refusal (no muted start). The idle-resume hook
+  // call passes soundOnAutoplay so its applyStartAndPlay uses the same
+  // single sound-on driver; no promise about gestures or the mini player.
   useHlsVodPlayback(
     videoRef,
     idleStopped ? "" : src,
@@ -117,6 +121,9 @@ export function LiveBlock({
     undefined,
     resumeCount > 0,
     emitPlaybackError,
+    undefined,
+    undefined,
+    resumeCount > 0,
   );
 
   const adapter = useNativeAdapter({

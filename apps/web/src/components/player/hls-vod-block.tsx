@@ -528,6 +528,13 @@ export function HlsVodBlock({
     };
   }, [reactKey, sourceKey]);
 
+  // Ordinary Watch is a mode, not an autoplay state: sound-on whenever this
+  // is neither Shorts nor the mini player (see autoplay-muted). Independent
+  // of `autoplay` so a true sourceResumePlaying (quality/DASH swap while
+  // playing, watched-at-rest) can never fall back to the muted path.
+  // Shorts and the mini player keep their muted-attached autoplay semantics.
+  const soundOnAutoplay = !shortsMode && !miniMode;
+
   const hlsAudio = useHlsVodPlayback(
     videoRef,
     hlsSrc,
@@ -537,6 +544,7 @@ export function HlsVodBlock({
     emitPlaybackError,
     fallbackStart?.key === reactKey ? fallbackStart.bandwidthBps : undefined,
     sourceResumePlaying,
+    soundOnAutoplay,
   );
 
   const dashQuality = useDashPlayback(
@@ -595,6 +603,7 @@ export function HlsVodBlock({
     defaultQualityHeightCap,
     fullscreenAutoBestQuality,
     sourceResumePlaying,
+    soundOnAutoplay,
   );
   // hls.js reports native playback when it falls back to a plain URL (level API
   // unavailable); follow that for the session picker and manifest params.
