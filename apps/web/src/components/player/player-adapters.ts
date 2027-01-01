@@ -36,6 +36,20 @@ export function useNativeAdapter(opts: {
   const muteIntent = useRef(opts.initialMuted ?? false);
   const [autoplayMuted, setAutoplayMuted] = useState(false);
   const [pictureInPicture, setPictureInPicture] = useState(false);
+  // Positive UI level to restore on unmute: the level actually heard
+  // immediately before muting (captured at mute time, retained through
+  // silence), unless the parent genuinely changes the preference while
+  // muted. Seeded from the stored preference.
+  const lastAudibleUiRef = useRef(
+    Math.min(1, Math.max(0, opts.externalVolume)) || 0.48,
+  );
+  const clampUiVolume = useCallback(
+    (n: number) =>
+      Number.isFinite(n)
+        ? Math.min(1, Math.max(0, n))
+        : lastAudibleUiRef.current,
+    [],
+  );
 
   const castSelf = opts.castSelf ?? false;
   const remotePlayback = useRemotePlayback(castSelf ? videoRef.current : null);
@@ -53,6 +67,27 @@ export function useNativeAdapter(opts: {
     disableRemotePlayback: videoRef.current?.disableRemotePlayback ?? false,
     currentSrc,
   });
+  // Has an applied write ever verified against the element gain? Until
+  // then (fresh element at gain 1, or iOS ignoring writes) the element
+  // readback is not credible and the stored level stands.
+  const volumeVerifiedRef = useRef(false);
+  // Write one element's gain and record whether it landed. iOS Safari
+  // ignores JS volume writes (the getter stays 1): then nothing verifies
+  // and the stored UI level remains the shown/requested one — on iOS the
+  // physical output level is hardware-owned, not JS-applied.
+  const applyVolumeUi = useCallback(
+    (el: HTMLMediaElement, mutedNext: boolean, volUi: number, rate: number) => {
+      const ui = clampUiVolume(volUi);
+      const gain = mutedNext ? 0 : Math.min(1, volumeGainFor(ui, rate, false));
+      try {
+        el.volume = gain;
+        if (Math.abs(el.volume - gain) < 1e-9) volumeVerifiedRef.current = true;
+      } catch {
+        /* read-only element volume: leave unverified */
+      }
+    },
+    [clampUiVolume],
+  );
   // Keep audio native even at high speeds: a suspended Web Audio context can
   // silence an otherwise playing video. Use volume attenuation for peaks.
   const syncCompanionVolume = useCallback(
@@ -65,12 +100,12 @@ export function useNativeAdapter(opts: {
       const rate = v?.playbackRate ?? 1;
       try {
         a.muted = m;
-        a.volume = m ? 0 : Math.min(1, volumeGainFor(volUi, rate, false));
       } catch {
         /* ignore */
       }
+      applyVolumeUi(a, m, volUi, rate);
     },
-    [videoRef, audioRef, externalVolume, muted],
+    [videoRef, audioRef, externalVolume, muted, applyVolumeUi],
   );
 
   const applyVideoElementVolume = useCallback(
@@ -82,33 +117,60 @@ export function useNativeAdapter(opts: {
       const rate = v.playbackRate ?? 1;
       try {
         v.muted = m || volUi <= 0;
-        if (!v.muted) {
-          v.volume = Math.min(1, volumeGainFor(volUi, rate, false));
-        }
       } catch {
         /* ignore */
       }
+      // Always write the gain (0 when muted): a fresh/replaced element
+      // defaults to gain 1, and mute alone must silence it on swap.
+      applyVolumeUi(v, v.muted, volUi, rate);
     },
-    [videoRef, externalVolume, muted],
+    [videoRef, externalVolume, muted, applyVolumeUi],
   );
 
+  // Bootstrap on mount/prop-change/media-key swap only — never on every
+  // render, or the stored level would overwrite an external gain change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally trigger-only deps (mount/prop/mediaKey) for bootstrap.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
+    // While the autoplay fallback owns the mute, the elements stay muted:
+    // re-applying the (still unmuted) intent here would undo the policy
+    // mute the moment its event lands.
+    if (isAutoplayMuted(v)) return;
     syncCompanionVolume();
     if (!audioRef.current) applyVideoElementVolume();
+  }, [externalVolume, opts.mediaKey, videoRef.current]);
+
+  // Rate changes remap gain from the live output at event time (audible
+  // keeps its heard level; silent follows mute intent).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reads refs/intent at event time; re-subscribes only on element/media-key change.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
     const onRate = () => {
-      syncCompanionVolume();
-      if (!audioRef.current) applyVideoElementVolume();
+      if (isAutoplayMuted(v)) return;
+      const out = audioRef.current ?? v;
+      // Own setPlaybackRate already remapped; this no-ops for it and
+      // remaps only an external rate change.
+      if (!out.muted && out.volume > 0) {
+        const ui = appliedUiVolume(out.volume, v.playbackRate ?? 1);
+        if (audioRef.current) {
+          syncCompanionVolume({ muted: false, volumeUi: ui });
+        } else {
+          applyVideoElementVolume({ muted: false, volumeUi: ui });
+        }
+        return;
+      }
+      const mutedNext = muteIntent.current;
+      if (audioRef.current) {
+        syncCompanionVolume({ muted: mutedNext });
+      } else {
+        applyVideoElementVolume({ muted: mutedNext });
+      }
     };
     v.addEventListener("ratechange", onRate);
     return () => v.removeEventListener("ratechange", onRate);
-  }, [
-    syncCompanionVolume,
-    applyVideoElementVolume,
-    audioRef,
-    videoRef.current,
-  ]);
+  }, [opts.mediaKey, videoRef.current]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new media key replaces the element under the same ref.
   useEffect(() => {
@@ -129,22 +191,57 @@ export function useNativeAdapter(opts: {
       "canplay",
     ] as const;
     for (const e of events) v.addEventListener(e, bump);
+    // An engine/browser gain change must re-render too, or the cached
+    // adapter keeps reporting the old level.
+    v.addEventListener("volumechange", bump);
+    const a = audioRef.current;
+    a?.addEventListener("volumechange", bump);
     return () => {
       for (const e of events) v.removeEventListener(e, bump);
+      v.removeEventListener("volumechange", bump);
+      a?.removeEventListener("volumechange", bump);
     };
-  }, [videoRef, bump, opts.mediaKey]);
+  }, [videoRef, audioRef, bump, opts.mediaKey]);
 
   // Only Shorts treat element mute as a preference (their autoplay hook
   // changes it directly). On watch pages an engine or browser mute must not
   // overwrite the user's choice. Restore it once the page is visible again.
+  // The shown mute (`setMuted`) always follows the audible element, though:
+  // an external change that only cleared the autoplay bookkeeping left the
+  // icon showing muted while the element was audible — and toggleMuted then
+  // keyed off intent, so the first click muted the audio without moving
+  // the icon. Intent (`muteIntent`) itself is only ever written by explicit
+  // adapter actions (setVolume/toggleMuted/shorts reflect), never here.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
+    // Read the audible output at event time (companion in split playback,
+    // else the video element): the ref's element can differ from the one
+    // captured when this effect was created.
+    const outputEl = () => audioRef.current ?? v;
+    // Effective silence of the audible output right now, read off the
+    // element only (never the stored `externalVolume` prop): muted flag
+    // or zero gain. A muted element still reports its gain, so both count.
+    const outputSilent = () => {
+      const out = outputEl();
+      return out.muted || out.volume <= 0;
+    };
     const onAutoplayMuted = () => {
+      // The retry dispatches this after its play() resolves, so it can land
+      // after the element already became audible again (an unmute behind
+      // the adapter's back while playback was starting). Only treat it as
+      // the policy fallback while the element is still actually muted;
+      // otherwise it is stale and must not resurrect the muted icon.
+      if (!outputSilent()) {
+        clearAutoplayMuted(v);
+        setAutoplayMuted(false);
+        setMuted(false);
+        return;
+      }
       // The fallback muted the element behind the adapter: show the prompt
       // and treat the element as muted, but keep the viewer's mute intent so
-      // unmuting (including from outside the adapter) does not get undone by
-      // the restore below.
+      // unmuting the element (including from outside the adapter) is not
+      // undone by the restore below.
       setAutoplayMuted(true);
       setMuted(true);
     };
@@ -166,28 +263,38 @@ export function useNativeAdapter(opts: {
         v.removeEventListener(AUTOPLAY_MUTED_EVENT, onAutoplayMuted);
       };
     }
-    const output = audioRef.current ?? v;
     const onVolumeChange = () => {
-      if (!output.muted) {
+      // Follow the element both ways: silent -> muted icon, audible ->
+      // unmuted icon. Intent is untouched, so a later visibility restore
+      // still re-applies the viewer's choice (see `restore`).
+      const out = outputEl();
+      setMuted(outputSilent());
+      if (!outputSilent()) {
         clearAutoplayMuted(v);
         setAutoplayMuted(false);
+        const ui = appliedUiVolume(out.volume, v.playbackRate ?? 1);
+        if (ui > 0) lastAudibleUiRef.current = ui;
       }
     };
     const restore = () => {
       if (document.visibilityState !== "visible") return;
       if (isAutoplayMuted(v)) return;
+      const out = outputEl();
       const expected = muteIntent.current || externalVolume <= 0;
-      if (output.muted === expected) return;
+      if (out.muted === expected) return;
       if (audioRef.current) syncCompanionVolume({ muted: expected });
       else applyVideoElementVolume({ muted: expected });
+      setMuted(expected);
     };
-    output.addEventListener("volumechange", onVolumeChange);
-    output.addEventListener("volumechange", restore);
+    const out = outputEl();
+    out.addEventListener("volumechange", onVolumeChange);
+    // Restore runs on visibility/pageshow only — NOT on volumechange:
+    // re-applying intent on every gain change would instantly undo an
+    // external change the viewer is hearing (and fight the icon sync).
     document.addEventListener("visibilitychange", restore);
     window.addEventListener("pageshow", restore);
     return () => {
-      output.removeEventListener("volumechange", onVolumeChange);
-      output.removeEventListener("volumechange", restore);
+      out.removeEventListener("volumechange", onVolumeChange);
       document.removeEventListener("visibilitychange", restore);
       window.removeEventListener("pageshow", restore);
       v.removeEventListener(AUTOPLAY_MUTED_EVENT, onAutoplayMuted);
@@ -297,14 +404,30 @@ export function useNativeAdapter(opts: {
     const a = audioRef.current;
     if (!v) return;
     const onStart = () => {
-      syncCompanionVolume();
-      if (!audioRef.current) applyVideoElementVolume();
+      // Same guard as the sync effect: don't undo the policy mute while the
+      // fallback owns it (`playing` fires as muted playback starts). After
+      // that, only re-apply when the output is silent: an audible external
+      // gain the viewer is hearing must not be overwritten on `playing`.
+      // Intent is read live (`muteIntent.current`) and the stored level is
+      // the current prop via the latest render's closures — this effect
+      // re-subscribes on `muted`, so they are current, not bootstrap-stale.
+      if (isAutoplayMuted(v)) return;
+      const out = audioRef.current ?? v;
+      if (!out.muted && out.volume > 0) return;
+      syncCompanionVolume({ muted: muteIntent.current });
+      if (!audioRef.current) {
+        applyVideoElementVolume({ muted: muteIntent.current });
+      }
     };
     v.addEventListener("playing", onStart);
+    v.addEventListener("canplay", onStart);
     a?.addEventListener("playing", onStart);
+    a?.addEventListener("canplay", onStart);
     return () => {
       v.removeEventListener("playing", onStart);
+      v.removeEventListener("canplay", onStart);
       a?.removeEventListener("playing", onStart);
+      a?.removeEventListener("canplay", onStart);
     };
   }, [videoRef, audioRef, syncCompanionVolume, applyVideoElementVolume]);
 
@@ -328,12 +451,78 @@ export function useNativeAdapter(opts: {
   // inverse curve. Muted elements report 1 (mute is separate state), and
   // an element whose gain was set externally still reads truthfully.
   // `externalVolume` stays the value `setVolume` writes and persists.
+  // The one exception is a fresh element before the first sync lands (and
+  // iOS, where `volume` writes are ignored and the getter stays 1): there
+  // the element's gain 1 is not credible, so show the stored level until
+  // an applied write verifies (`volumeVerifiedRef`). Limitation, honestly:
+  // on iOS the shown level is the *requested* UI level, not a physically
+  // applied gain; the device volume itself is hardware-owned there.
+  const outputEl = audioRef.current ?? v;
+  const storedUi = clampUiVolume(externalVolume);
   const appliedVolume = (() => {
-    const el = audioRef.current ?? v;
-    if (!el || el.muted) return externalVolume;
-    if (!Number.isFinite(el.volume)) return externalVolume;
-    return appliedUiVolume(el.volume, v?.playbackRate ?? 1);
+    if (!outputEl || outputEl.muted) return storedUi;
+    if (!Number.isFinite(outputEl.volume)) return storedUi;
+    if (!volumeVerifiedRef.current) return storedUi;
+    return appliedUiVolume(outputEl.volume, v?.playbackRate ?? 1);
   })();
+  // Live effective level for Arrow steps: the same element read as above,
+  // at call time — not this render's snapshot — so two keydowns before a
+  // re-render step cumulatively from the gain the first press applied.
+  const liveVolumeUi = () => {
+    const el = audioRef.current ?? videoRef.current;
+    if (!el || el.muted) return 0;
+    if (!Number.isFinite(el.volume)) return storedUi;
+    if (!volumeVerifiedRef.current) return storedUi;
+    return appliedUiVolume(el.volume, videoRef.current?.playbackRate ?? 1);
+  };
+  // Credible positive level of the audible output right now, for capture
+  // at mute time: the live element read when verified, else the stored
+  // preference (fresh element / iOS read-only volume — requested level,
+  // not a claimed physical gain).
+  const heardVolumeUi = () => {
+    const el = audioRef.current ?? videoRef.current;
+    if (!el || el.muted || el.volume <= 0) return null;
+    if (!Number.isFinite(el.volume)) return null;
+    if (!volumeVerifiedRef.current) return storedUi > 0 ? storedUi : null;
+    const ui = appliedUiVolume(el.volume, videoRef.current?.playbackRate ?? 1);
+    return ui > 0 ? ui : null;
+  };
+  // Genuine parent preference change (prop differs from what the adapter
+  // last wrote): while muted it replaces the remembered restore level;
+  // while audible it is already applied by the bootstrap effect.
+  const parentVolumeRef = useRef(storedUi);
+  if (parentVolumeRef.current !== storedUi) {
+    parentVolumeRef.current = storedUi;
+    if (muteIntent.current && storedUi > 0) {
+      lastAudibleUiRef.current = storedUi;
+    }
+  }
+  // Single write path for setVolume/adjustVolume: persist, remember any
+  // positive level, update intent/icon, clear autoplay fallback on a
+  // positive level, and apply to the element within the gesture.
+  const applyUiVolume = (rawUi: number) => {
+    const ui = clampUiVolume(rawUi);
+    setExternalVolume(ui);
+    parentVolumeRef.current = ui;
+    if (ui > 0) lastAudibleUiRef.current = ui;
+    const nextMuted = ui <= 0;
+    muteIntent.current = nextMuted;
+    setMuted(nextMuted);
+    if (!nextMuted) {
+      const el = videoRef.current;
+      if (el) clearAutoplayMuted(el);
+      setAutoplayMuted(false);
+    }
+    const a = audioRef.current;
+    if (a) {
+      syncCompanionVolume({ muted: nextMuted, volumeUi: ui });
+      if (!nextMuted && videoRef.current && !videoRef.current.paused) {
+        void a.play().catch(() => {});
+      }
+    } else {
+      applyVideoElementVolume({ muted: nextMuted, volumeUi: ui });
+    }
+  };
   const duration =
     v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
   const buffered = (() => {
@@ -407,44 +596,41 @@ export function useNativeAdapter(opts: {
     // Keep preview visual-only for native playback; final seek happens on release.
     seekPreview: () => {},
     setVolume: (n) => {
-      setExternalVolume(n);
-      const nextMuted = n <= 0;
-      muteIntent.current = nextMuted;
-      setMuted(nextMuted);
-      if (!nextMuted) {
-        const el = videoRef.current;
-        if (el) clearAutoplayMuted(el);
-        setAutoplayMuted(false);
-      }
-      // Apply immediately so the change happens within the user gesture; the
-      // effect above also keeps things in sync as React state catches up.
-      const a = audioRef.current;
-      if (a) {
-        syncCompanionVolume({ muted: nextMuted, volumeUi: n });
-        if (!nextMuted && videoRef.current && !videoRef.current.paused) {
-          void a.play().catch(() => {});
-        }
-      } else {
-        applyVideoElementVolume({ muted: nextMuted, volumeUi: n });
-      }
+      applyUiVolume(n);
+    },
+    adjustVolume: (delta) => {
+      // Read the live element level at call time (same source as the
+      // rendered `volume`), so rapid repeats accumulate even before a
+      // re-render. From muted, steps start at 0 (ArrowUp -> 5%, as before).
+      applyUiVolume(liveVolumeUi() + delta);
     },
     toggleMuted: () => {
-      const next = autoplayMuted && muted ? false : !muteIntent.current;
+      // Flip from the live element state (what is heard right now), not a
+      // cached intent: after an external change the icon already follows
+      // the element, and the click must toggle from there.
+      const out = audioRef.current ?? videoRef.current;
+      const silent = !out || out.muted || out.volume <= 0;
+      const next = autoplayMuted && muted ? false : !silent;
+      if (next) {
+        // Muting: capture the level actually heard right now (verified
+        // element gain, else stored) so unmuting restores it instead of
+        // jumping to a possibly-stale stored preference.
+        const heard = heardVolumeUi();
+        if (heard !== null) lastAudibleUiRef.current = heard;
+      }
       muteIntent.current = next;
       setMuted(next);
       if (!next) {
-        const el = videoRef.current;
-        if (el) clearAutoplayMuted(el);
-        setAutoplayMuted(false);
+        // Unmuting: restore the captured level (a genuine parent update
+        // while muted has already replaced it above).
+        applyUiVolume(lastAudibleUiRef.current);
+        return;
       }
       const a = audioRef.current;
       if (a) {
-        syncCompanionVolume({ muted: next });
-        if (!next && videoRef.current && !videoRef.current.paused) {
-          void a.play().catch(() => {});
-        }
+        syncCompanionVolume({ muted: true });
       } else {
-        applyVideoElementVolume({ muted: next });
+        applyVideoElementVolume({ muted: true });
       }
     },
     setPlaybackRate: (r) => {
@@ -458,13 +644,36 @@ export function useNativeAdapter(opts: {
         } catch {
           /* ignore */
         }
+        // Capture the heard UI level BEFORE the rate changes: after the
+        // rate assignment the element gain is stale at the old rate, and
+        // inverting it at the new rate would misread the level.
+        const out = a;
+        const heardUi =
+          !out.muted && out.volume > 0
+            ? appliedUiVolume(out.volume, v.playbackRate ?? 1)
+            : null;
         v.playbackRate = r;
         a.playbackRate = r;
-        syncCompanionVolume();
+        // Remap for the new rate from the live output (same rule as the
+        // `ratechange` handler): audible keeps its heard UI level, silent
+        // follows mute intent — never the stale stored prop.
+        if (heardUi !== null) {
+          syncCompanionVolume({ muted: false, volumeUi: heardUi });
+        } else {
+          syncCompanionVolume({ muted: muteIntent.current });
+        }
         if (resumeAudio) void a.play().catch(() => {});
       } else if (v) {
+        const heardUi =
+          !v.muted && v.volume > 0
+            ? appliedUiVolume(v.volume, v.playbackRate ?? 1)
+            : null;
         v.playbackRate = r;
-        applyVideoElementVolume();
+        if (heardUi !== null) {
+          applyVideoElementVolume({ muted: false, volumeUi: heardUi });
+        } else {
+          applyVideoElementVolume({ muted: muteIntent.current });
+        }
       }
     },
     canPictureInPicture:

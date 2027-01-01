@@ -367,17 +367,12 @@ export function usePlayerKeyboardShortcuts(opts: {
           );
           ping();
         }
-      } else if (key === "arrowup") {
+      } else if (key === "arrowup" || key === "arrowdown") {
         e.preventDefault();
-        adapter.setVolume(
-          Math.min(1, (adapter.muted ? 0 : adapter.volume) + 0.05),
-        );
-        ping();
-      } else if (key === "arrowdown") {
-        e.preventDefault();
-        adapter.setVolume(
-          Math.max(0, (adapter.muted ? 0 : adapter.volume) - 0.05),
-        );
+        // Step from the live element level (the same source the slider and
+        // icon show): `adjustVolume` reads the element at call time, so
+        // rapid repeats accumulate even before a re-render.
+        adapter.adjustVolume(key === "arrowup" ? 0.05 : -0.05);
         ping();
       } else if (key === "m") {
         e.preventDefault();
