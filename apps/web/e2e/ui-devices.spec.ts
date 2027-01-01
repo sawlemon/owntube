@@ -299,7 +299,7 @@ test.describe("watch", () => {
     expect(errors).toEqual([]);
   });
 
-  test("a watch link opened without a click still plays, muted with Unmute", async ({
+  test("a watch link opened without a click plays with sound or waits for Play, never muted", async ({
     page,
     context,
   }) => {
@@ -312,34 +312,54 @@ test.describe("watch", () => {
       .locator('a[href*="/watch?v="]')
       .first()
       .getAttribute("href");
-    // A fresh tab has had no gesture: the browser refuses unmuted autoplay.
+    // A fresh tab has had no gesture: the browser may refuse unmuted
+    // autoplay. Ordinary Watch must then wait paused at the saved volume,
+    // never force-mute or offer a separate unmute.
     const tab = await context.newPage();
     tab.on("pageerror", (e) => {
       if (!/due to access control checks/.test(e.message))
         errors.push(e.message);
     });
     await tab.goto(href ?? "/");
-    await expectWatchPlaying(tab);
-    const unmute = tab.getByRole("button", { name: "Unmute", exact: true });
-    const muted = await tab
-      .locator("video:not([data-ot-preview])")
-      .first()
-      .evaluate((v: HTMLVideoElement) => v.muted);
-    // Engines that allow sound here just play unmuted, with no button.
-    if (muted) {
-      await expect(unmute).toBeVisible();
-      await unmute.click();
-      await expect(unmute).toHaveCount(0);
-      const after = await tab
-        .locator("video:not([data-ot-preview])")
+    await tab.waitForURL(/\/watch\?v=/, { timeout: 30_000 });
+    const watch = tab.locator("video:not([data-ot-preview])").first();
+    await expect(watch).toBeAttached({ timeout: 45_000 });
+    // Give the single sound-on autoplay attempt time to land (or be refused).
+    await tab.waitForTimeout(3_000);
+    const before = await watch.evaluate((v: HTMLVideoElement) => ({
+      muted: v.muted,
+      paused: v.paused,
+      ready: v.readyState,
+    }));
+    expect(before.muted).toBe(false);
+    await expect(
+      tab.getByRole("button", { name: "Unmute", exact: true }),
+    ).toHaveCount(0);
+    if (before.paused) {
+      // Refused: the real Play surface (a fresh gesture) starts it with
+      // sound at the saved level, still unmuted.
+      await tab
+        .locator("[data-tap-surface]")
         .first()
-        .evaluate((v: HTMLVideoElement) => ({
-          muted: v.muted,
-          paused: v.paused,
-        }));
-      expect(after).toEqual({ muted: false, paused: false });
+        .click({ timeout: 15_000 });
+      await expect
+        .poll(
+          () =>
+            watch.evaluate((v: HTMLVideoElement) => ({
+              muted: v.muted,
+              paused: v.paused,
+              t: v.currentTime,
+            })),
+          { timeout: 45_000, message: "explicit Play starts the watch video" },
+        )
+        .toMatchObject({ muted: false, paused: false });
     } else {
-      await expect(unmute).toHaveCount(0);
+      // Allowed: it is already playing with sound.
+      await expect
+        .poll(() => watch.evaluate((v: HTMLVideoElement) => v.currentTime), {
+          timeout: 45_000,
+        })
+        .toBeGreaterThan(0.3);
     }
     expect(errors).toEqual([]);
   });

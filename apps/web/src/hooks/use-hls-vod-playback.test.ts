@@ -150,13 +150,34 @@ const h = vi.hoisted(() => {
 vi.mock("hls.js", () => ({ default: h.FakeHls }));
 
 import { useHlsVodPlayback } from "@/hooks/use-hls-vod-playback";
+import { AUTOPLAY_MUTED_EVENT } from "@/lib/autoplay-muted";
 import type { PlaybackDenial } from "@/lib/playback-denial";
 
 const SRC = "/media/v/SyntheticA1/master.m3u8?exp=1&sig=synthetic";
 
-function Harness({ onError }: { onError: (denial?: PlaybackDenial) => void }) {
+function Harness({
+  onError,
+  autoPlay = false,
+  soundOnAutoplay,
+  sourceResumePlaying,
+}: {
+  onError: (denial?: PlaybackDenial) => void;
+  autoPlay?: boolean;
+  soundOnAutoplay?: boolean;
+  sourceResumePlaying?: boolean;
+}) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
-  useHlsVodPlayback(videoRef, SRC, SRC, undefined, false, onError);
+  useHlsVodPlayback(
+    videoRef,
+    SRC,
+    SRC,
+    undefined,
+    autoPlay,
+    onError,
+    undefined,
+    sourceResumePlaying,
+    soundOnAutoplay,
+  );
   return React.createElement("video", { ref: videoRef });
 }
 
@@ -171,7 +192,14 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000) {
   }
 }
 
-async function mount(errors: Array<PlaybackDenial | undefined>) {
+async function mount(
+  errors: Array<PlaybackDenial | undefined>,
+  opts?: {
+    autoPlay?: boolean;
+    soundOnAutoplay?: boolean;
+    sourceResumePlaying?: boolean;
+  },
+) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -179,9 +207,38 @@ async function mount(errors: Array<PlaybackDenial | undefined>) {
     root?.render(
       React.createElement(Harness, {
         onError: (denial) => errors.push(denial),
+        autoPlay: opts?.autoPlay ?? false,
+        soundOnAutoplay: opts?.soundOnAutoplay,
+        sourceResumePlaying: opts?.sourceResumePlaying,
       }),
     );
   });
+}
+
+function watchVideo(): HTMLVideoElement {
+  const el = host?.querySelector("video");
+  if (!el) throw new Error("no video element");
+  return el as HTMLVideoElement;
+}
+
+/**
+ * Install a play() that refuses unmuted, allows muted, and counts calls.
+ * On the prototype, before mount: the non-Watch retry effect calls play()
+ * on mount and jsdom's own returns undefined.
+ */
+function stubPolicyPlay() {
+  let plays = 0;
+  vi.spyOn(window.HTMLMediaElement.prototype, "play").mockImplementation(
+    function (this: HTMLMediaElement) {
+      plays += 1;
+      return this.muted
+        ? Promise.resolve()
+        : Promise.reject(
+            Object.assign(new Error("nope"), { name: "NotAllowedError" }),
+          );
+    },
+  );
+  return () => plays;
 }
 
 beforeEach(() => {
@@ -202,6 +259,72 @@ afterEach(async () => {
   host = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("useHlsVodPlayback sound-on Watch driver", () => {
+  it("sourceResumePlaying=true with autoPlay=false: one sound-on attempt, no muted event", async () => {
+    h.serve(
+      200,
+      "OK",
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360.m3u8\n",
+    );
+    const errors: Array<PlaybackDenial | undefined> = [];
+    const plays = stubPolicyPlay();
+    await mount(errors, {
+      autoPlay: false,
+      soundOnAutoplay: true,
+      sourceResumePlaying: true,
+    });
+    const el = watchVideo();
+    // Real metadata is the Watch driver: fire it once, as hls.js would.
+    Object.defineProperty(el, "readyState", {
+      configurable: true,
+      get: () => 4,
+    });
+    const mutedEvents: string[] = [];
+    el.addEventListener(AUTOPLAY_MUTED_EVENT, (e) => mutedEvents.push(e.type));
+    await React.act(async () => {
+      el.dispatchEvent(new Event("loadedmetadata"));
+      // Let the microtask play() rejection settle.
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(plays()).toBe(1);
+    expect(el.muted).toBe(false);
+    expect(mutedEvents).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it("non-Watch keeps the muted fallback (control)", async () => {
+    h.serve(
+      200,
+      "OK",
+      "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360.m3u8\n",
+    );
+    const errors: Array<PlaybackDenial | undefined> = [];
+    const plays = stubPolicyPlay();
+    // autoPlay off: the mount retry effect stays inert, so the fallback
+    // (and its event) belongs to the dispatched loadedmetadata below.
+    await mount(errors, {
+      autoPlay: false,
+      soundOnAutoplay: false,
+      sourceResumePlaying: true,
+    });
+    const el = watchVideo();
+    Object.defineProperty(el, "readyState", {
+      configurable: true,
+      get: () => 4,
+    });
+    const mutedEvents: string[] = [];
+    el.addEventListener(AUTOPLAY_MUTED_EVENT, (e) => mutedEvents.push(e.type));
+    await React.act(async () => {
+      el.dispatchEvent(new Event("loadedmetadata"));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    // applyStartAndPlay attempts; the fallback mutes and announces.
+    expect(plays()).toBeGreaterThanOrEqual(1);
+    expect(el.muted).toBe(true);
+    expect(mutedEvents).toContain(AUTOPLAY_MUTED_EVENT);
+  });
 });
 
 describe("useHlsVodPlayback manifest refusal handling", () => {

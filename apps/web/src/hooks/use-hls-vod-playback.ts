@@ -7,7 +7,10 @@ import {
   registerStatsSource,
 } from "@/components/player/player-stats";
 import { languageFirstAudioMenuLabel } from "@/lib/audio-track-label";
-import { autoplayWithMutedFallback } from "@/lib/autoplay-muted";
+import {
+  autoplaySoundOn,
+  autoplayWithMutedFallback,
+} from "@/lib/autoplay-muted";
 import { hlsVodConfig } from "@/lib/hls-config";
 import { isIosLikeBrowser } from "@/lib/ios-playback";
 import { prefersNativeHls } from "@/lib/native-hls";
@@ -104,6 +107,13 @@ export function useHlsVodPlayback(
    * deliberately paused video stays paused at the restored position.
    */
   sourceResumePlaying?: boolean,
+  /**
+   * Ordinary Watch mode (full player, not Shorts/mini): one sound-on attempt
+   * at the saved volume per source via `applyStartAndPlay`; a policy refusal
+   * stays paused instead of muting, and the parallel ready-retry effect is
+   * skipped (it fires even while DASH owns the element).
+   */
+  soundOnAutoplay?: boolean,
 ): HlsVodPlaybackState {
   const hlsRef = useRef<Hls | null>(null);
   const onFatalErrorRef = useRef(onFatalError);
@@ -144,7 +154,18 @@ export function useHlsVodPlayback(
   // else would start it. This effect covers the transition (and retries on the
   // next ready event). Muted shorts start fine; the watch page only reaches
   // here when its own autoplay setting is on.
+  //
+  // Ordinary Watch (`soundOnAutoplay`) skips this driver entirely: it would
+  // call play() on mount even while `src` is empty (DASH owns the element)
+  // and again beside applyStartAndPlay, making duplicate audible attempts
+  // where a fake that refuses only the first call looks like success. The
+  // once-per-source applyStartAndPlay below (real loadedmetadata /
+  // MANIFEST_PARSED) is the single Watch driver, and it already honours
+  // sourceResumePlaying over autoPlay. Skipping loses nothing there: the
+  // retry exists for the shorts off→on transition, which Watch never does
+  // (its autoplay intent is fixed at mount / captured per source swap).
   useEffect(() => {
+    if (soundOnAutoplay) return;
     if (!autoPlay) return;
     const v = videoRef.current;
     if (!v) return;
@@ -169,7 +190,8 @@ export function useHlsVodPlayback(
       // it from 0 (the "finished video replays itself" bug — canplay refires
       // around the ended transition and re-triggered this retry).
       if (v.ended) return;
-      if (v.paused) void autoplayWithMutedFallback(v);
+      if (!v.paused) return;
+      void autoplayWithMutedFallback(v);
     };
     play();
     v.addEventListener("playing", markStarted);
@@ -180,7 +202,7 @@ export function useHlsVodPlayback(
       v.removeEventListener("canplay", play);
       v.removeEventListener("loadeddata", play);
     };
-  }, [autoPlay, videoRef]);
+  }, [autoPlay, videoRef, soundOnAutoplay]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: streamKey forces a fresh instance when the source swaps without changing the URL.
   useEffect(() => {
@@ -213,7 +235,10 @@ export function useHlsVodPlayback(
         }
       }
       const shouldPlay = sourceResumePlayingRef.current ?? autoPlayRef.current;
-      if (shouldPlay) void autoplayWithMutedFallback(video);
+      if (!shouldPlay) return;
+      void (soundOnAutoplay
+        ? autoplaySoundOn(video)
+        : autoplayWithMutedFallback(video));
     };
 
     // Native on iPhone and iPad (also in desktop mode), hls.js elsewhere; see

@@ -145,6 +145,12 @@ export function useDashPlayback(
    * deliberately paused video stays paused at the restored position.
    */
   sourceResumePlaying?: boolean,
+  /**
+   * Ordinary Watch mode (full player, not Shorts/mini): a policy refusal
+   * leaves the video paused at the saved sound instead of starting it
+   * muted. Covers sourceResumePlaying=true whenever autoPlay may be false.
+   */
+  soundOnAutoplay?: boolean,
 ): DashQualityState {
   const playerRef = useRef<MediaPlayerClass | null>(null);
   // Held in a ref so a new callback identity (parent re-render) does not tear
@@ -281,12 +287,14 @@ export function useDashPlayback(
         },
       });
       // dash.js plays itself when initialized with autoplay; when the
-      // browser's autoplay policy refuses that, start muted instead. Never
-      // force playback for a source swap captured while paused.
+      // browser's autoplay policy refuses that, start muted instead — except
+      // ordinary Watch (`soundOnAutoplay`), which stays paused at the saved
+      // sound for the viewer's explicit Play press. Never force playback for
+      // a source swap captured while paused.
       const shouldAutoPlay =
         sourceResumePlayingRef.current ?? autoPlayRef.current;
       player.on("playbackNotAllowed", () => {
-        if (!shouldAutoPlay) return;
+        if (!shouldAutoPlay || soundOnAutoplay) return;
         void retryAutoplayMuted(video);
       });
       player.on("error", (e: DashErrorEvent) => {
